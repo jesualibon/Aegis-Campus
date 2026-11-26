@@ -1,3 +1,9 @@
 node_modules/
 **/.env
+*.db
+*.zip
+*.log
+.DS_Store
+aegis_campus_mobile/debug-info/
+aegis_campus_mobile/android/build/
 !frontend/descargas/aegis-campus.apk

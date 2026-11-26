@@ -1,0 +1,55 @@
+{
+  "id": "/",
+  "name": "Aegis Campus • UVM Mérida",
+  "short_name": "Aegis Campus",
+  "description": "Sistema accesible de alerta temprana, reporte de emergencias e inclusión universitaria para UVM Campus Mérida.",
+  "lang": "es-MX",
+  "dir": "ltr",
+  "start_url": "/?source=pwa",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#F0F4F9",
+  "theme_color": "#C8102E",
+  "categories": ["security", "education", "utilities", "health"],
+  "icons": [
+    {
+      "src": "/img/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/img/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/img/icons/icon-maskable-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/img/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Reportar Emergencia",
+      "short_name": "Reportar",
+      "description": "Enviar alerta inmediata al Centro de Mando",
+      "url": "/?shortcut=emergencia",
+      "icons": [
+        {
+          "src": "/img/icons/icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    }
+  ]
+}

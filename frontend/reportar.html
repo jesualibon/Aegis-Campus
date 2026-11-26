@@ -15,6 +15,16 @@
     <link rel="stylesheet" href="css/styles.css">
     <!-- Favicon: Escudo SVG embebido -->
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23C8102E'%3E%3Cpath d='M12 2L4 5v6.09c0 5.05 3.41 9.76 8 10.91 4.59-1.15 8-5.86 8-10.91V5l-8-3zm0 4c1.66 0 3 1.34 3 3s-1.34 3-3 3-3-1.34-3-3 1.34-3 3-3zm0 14.9c-2.73-1.08-4.98-3.48-5.71-6.4 1.13-1.11 3.52-1.75 5.71-1.75s4.58.64 5.71 1.75c-.73 2.92-2.98 5.32-5.71 6.4z'/%3E%3C/svg%3E">
+    <!-- PWA Web App Manifest & Theme -->
+    <link rel="manifest" href="/manifest.json">
+    <meta name="theme-color" content="#C8102E">
+    <meta name="application-name" content="Aegis Campus">
+    <!-- Compatibilidad iOS / iPadOS (Safari Add to Home Screen) -->
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="Aegis Campus">
+    <link rel="apple-touch-icon" sizes="180x180" href="/img/icons/apple-touch-icon.png">
 </head>
 <body class="bg-[#F0F4F9] text-[#1F1F1F] font-['Montserrat',sans-serif] min-h-screen flex flex-col antialiased selection:bg-red-100 selection:text-[#C8102E]">
 
@@ -30,6 +40,14 @@
             </div>
         </nav>
     </header>
+
+    <!-- Banner Accesible de Estado Sin Conexión (PWA Offline) -->
+    <div id="banner-offline" role="status" aria-live="polite" class="hidden w-full bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs sm:text-sm font-medium">
+        <div class="max-w-[500px] mx-auto flex items-center gap-2">
+            <span class="material-symbols-outlined text-[18px] text-amber-700 shrink-0" aria-hidden="true">wifi_off</span>
+            <span>Sin conexión a internet. La interfaz cargó en modo sin conexión; podrás enviar el reporte en cuanto regrese la señal del campus.</span>
+        </div>
+    </div>
 
     <!-- Contenedor Central del Formulario -->
     <div class="flex-1 flex flex-col justify-center items-center p-4 sm:p-6 my-auto w-full">
@@ -94,6 +112,7 @@
                         <option value="Medica">Emergencia Médica</option>
                         <option value="Seguridad">Seguridad / Vigilancia</option>
                         <option value="Incendio">Protección Civil / Incendio</option>
+                        <option value="Accesibilidad">Barrera de Accesibilidad / Inclusión</option>
                     </select>
                 </div>
 
@@ -191,11 +210,30 @@
             </div>
         </main>
 
+        <!-- Tarjeta Pública de Descarga Móvil (QR + Descarga Directa WCAG AAA) -->
+        <section aria-labelledby="titulo-descarga-apk" class="w-full max-w-[500px] mt-5 bg-white rounded-xl p-5 border-2 border-[#0A0A0A] shadow-xs">
+            <div class="flex flex-col sm:flex-row items-center gap-4">
+                <div class="shrink-0 bg-white p-2 rounded-lg border-2 border-[#0A0A0A]">
+                    <img src="https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=https://aegis-campus-producci-n.onrender.com/downloads/aegis-campus.apk" alt="Código QR para descargar Aegis Campus APK en Android" width="120" height="120" class="w-[120px] h-[120px] block" loading="lazy">
+                </div>
+                <div class="flex-1 text-center sm:text-left space-y-2.5">
+                    <h2 id="titulo-descarga-apk" class="text-sm font-bold text-[#0A0A0A]">App Móvil Accesible (Android)</h2>
+                    <p class="text-xs text-[#1F1F1F] leading-relaxed">
+                        Escanea el código QR o descarga el APK con dictado por voz, lectura TTS y Modo Alto Contraste AAA.
+                    </p>
+                    <a href="/downloads/aegis-campus.apk" download="Aegis-Campus-UVM.apk" class="w-full sm:w-auto min-h-[48px] px-4 py-2.5 bg-[#0A0A0A] hover:bg-[#1F1F1F] text-[#FFCC00] font-bold text-xs sm:text-sm rounded-lg inline-flex items-center justify-center gap-2 border-2 border-[#0A0A0A] focus:outline-none focus:ring-2 focus:ring-[#00FFFF] transition-colors">
+                        <span class="material-symbols-outlined text-[20px]" aria-hidden="true">download</span>
+                        <span>Descargar APK directo</span>
+                    </a>
+                </div>
+            </div>
+        </section>
+
         <!-- Pie Externo Institucional -->
         <div class="w-full max-w-[500px] mt-4 px-1 flex flex-col items-center justify-center gap-2.5 text-xs text-gray-500 font-medium">
             <button type="button" id="btn-abrir-modal-apk" class="inline-flex items-center gap-1.5 text-slate-700 hover:text-[#C8102E] transition-colors py-1.5 px-3 rounded-md bg-white hover:bg-slate-50 border border-slate-200 hover:border-slate-300 shadow-2xs cursor-pointer">
                 <span class="material-symbols-outlined text-[18px] text-slate-500">android</span>
-                <span>Descargar para Android</span>
+                <span>Guía de instalación Android</span>
             </button>
             <span class="text-[11px] text-gray-400">Universidad del Valle de México • Campus Mérida</span>
         </div>
@@ -212,13 +250,13 @@
             <!-- Cabecera del Modal -->
             <div class="pr-8 mb-4">
                 <h3 class="text-base sm:text-lg font-bold text-slate-900">Aegis Campus para Android</h3>
-                <p class="text-xs text-slate-500 mt-0.5">Versión oficial UVM Mérida • 16.7 MB</p>
+                <p class="text-xs text-slate-500 mt-0.5">Versión oficial UVM Mérida • Multilingüe ODS 10/11</p>
             </div>
 
-            <!-- Bloque de Código QR (Solo visible en pantallas medianas/grandes) -->
-            <div class="hidden sm:flex flex-col items-center justify-center bg-slate-50 border border-slate-200 rounded-xl p-4 mb-4 text-center">
-                <img src="data:image/png;base64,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" alt="QR Descarga APK" class="w-32 h-32 rounded-lg border border-slate-200 p-1.5 bg-white shadow-2xs mb-2" />
-                <p class="text-xs text-slate-600 font-medium">Escanea con la cámara de tu Android para descargar directo en tu teléfono</p>
+            <!-- Bloque de Código QR -->
+            <div class="flex flex-col items-center justify-center bg-white border-2 border-[#0A0A0A] rounded-xl p-4 mb-4 text-center">
+                <img src="https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=https://aegis-campus-producci-n.onrender.com/downloads/aegis-campus.apk" alt="QR Descarga APK Aegis Campus" class="w-36 h-36 rounded-lg border border-slate-200 p-1.5 bg-white shadow-2xs mb-2" loading="lazy" />
+                <p class="text-xs text-[#1F1F1F] font-semibold">Escanea con la cámara de tu Android para descargar directo en tu teléfono</p>
             </div>
 
             <!-- Guía Paso a Paso de Instalación -->
@@ -266,10 +304,10 @@
                 <span>¿Usas iPhone? En Safari toca <em>Compartir</em> → <em>Agregar a pantalla de inicio</em>.</span>
             </div>
 
-            <!-- Botón Principal de Descarga Directa (CTA) -->
+            <!-- Botón Principal de Descarga Directa (CTA Alto Contraste AAA) -->
             <div>
-                <a href="/descargas/aegis-campus.apk" download="Aegis-Campus-UVM.apk" class="w-full h-11 bg-[#C8102E] hover:bg-[#a50d26] text-white font-medium text-sm rounded-lg flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-sm">
-                    <span class="material-symbols-outlined text-[20px]">download</span>
+                <a href="/downloads/aegis-campus.apk" download="Aegis-Campus-UVM.apk" class="w-full min-h-[48px] bg-[#0A0A0A] hover:bg-[#1F1F1F] text-[#FFCC00] font-bold text-sm rounded-lg flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-sm border-2 border-[#0A0A0A]">
+                    <span class="material-symbols-outlined text-[20px]" aria-hidden="true">download</span>
                     <span>Descargar APK ahora</span>
                 </a>
             </div>

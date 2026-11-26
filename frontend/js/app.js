@@ -165,11 +165,48 @@ function generarUbicacionCampusFallback() {
 }
 
 // =========================================================================
+// REGISTRO PWA (SERVICE WORKER) Y ESTADO DE CONECTIVIDAD OFFLINE
+// =========================================================================
+
+if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+        navigator.serviceWorker
+            .register('/sw.js', { scope: '/' })
+            .catch((err) => {
+                console.warn('[PWA] No se pudo registrar el Service Worker:', err);
+            });
+    });
+}
+
+function inicializarBannerOffline() {
+    const banner = document.getElementById('banner-offline');
+    if (!banner) return;
+
+    const actualizarEstadoRed = () => {
+        if (navigator.onLine) {
+            banner.classList.add('hidden');
+        } else {
+            banner.classList.remove('hidden');
+        }
+    };
+
+    actualizarEstadoRed();
+    window.addEventListener('online', () => {
+        actualizarEstadoRed();
+        Toast.show('Conexión restablecida. Ya puedes enviar reportes.', 'success', 3000);
+    });
+    window.addEventListener('offline', () => {
+        actualizarEstadoRed();
+    });
+}
+
+// =========================================================================
 // INICIALIZACIÓN POR VISTA (DOM CONTENT LOADED)
 // =========================================================================
 
 document.addEventListener('DOMContentLoaded', () => {
     Toast.init();
+    inicializarBannerOffline();
 
     // =====================================================================
     // 1. AISLAMIENTO DEL MÓDULO DE REPORTE MÓVIL (REPORTAR.HTML)
@@ -672,6 +709,110 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         // Renderizado de tarjeta de incidente en el Dashboard
+        /**
+         * Renderiza o actualiza el bloque de triaje IA en una tarjeta de incidente.
+         * Seguridad XSS: todo texto proveniente de analisis_ia se inyecta con textContent.
+         */
+        function aplicarAnalisisIaEnTarjeta(card, analisisIa) {
+            if (!card) return;
+            const container = card.querySelector('.bloque-ia-container');
+            if (!container) return;
+
+            container.replaceChildren();
+
+            if (!analisisIa || typeof analisisIa !== 'object') {
+                const pendiente = document.createElement('div');
+                pendiente.className = 'flex items-center gap-1.5 text-[11px] font-medium text-slate-500 bg-slate-50 border border-slate-200/80 rounded-lg px-2.5 py-1.5';
+                const icono = document.createElement('span');
+                icono.className = 'material-symbols-outlined text-[15px] text-slate-400 animate-pulse';
+                icono.setAttribute('aria-hidden', 'true');
+                icono.textContent = 'psychology';
+                const texto = document.createElement('span');
+                texto.textContent = 'Analizando triaje con Gemini IA...';
+                pendiente.appendChild(icono);
+                pendiente.appendChild(texto);
+                container.appendChild(pendiente);
+                return;
+            }
+
+            const urgencia = Number(analisisIa.nivel_urgencia) || 3;
+            let urgenciaClasses = 'bg-blue-50 text-blue-700 border-blue-200';
+            if (urgencia >= 5) {
+                urgenciaClasses = 'bg-rose-100 text-rose-800 border-rose-300';
+            } else if (urgencia === 4) {
+                urgenciaClasses = 'bg-rose-50 text-rose-700 border-rose-200';
+            } else if (urgencia === 3) {
+                urgenciaClasses = 'bg-amber-50 text-amber-800 border-amber-200';
+            }
+
+            const wrapper = document.createElement('div');
+            wrapper.className = 'rounded-lg border border-slate-200 bg-slate-50/80 p-3 space-y-2 text-xs';
+
+            // Fila superior de badges IA (Urgencia 1-5, Categoría sugerida, Barrera ODS 10/11)
+            const badgesRow = document.createElement('div');
+            badgesRow.className = 'flex items-center flex-wrap gap-1.5';
+
+            const badgeUrgencia = document.createElement('span');
+            badgeUrgencia.className = `inline-flex items-center gap-1 font-mono text-[11px] font-bold px-2 py-0.5 rounded border ${urgenciaClasses}`;
+            badgeUrgencia.textContent = `IA Urgencia ${urgencia}/5`;
+            badgesRow.appendChild(badgeUrgencia);
+
+            if (analisisIa.categoria_sugerida) {
+                const badgeCat = document.createElement('span');
+                badgeCat.className = 'text-[11px] font-semibold px-2 py-0.5 rounded bg-white text-slate-700 border border-slate-200';
+                badgeCat.textContent = String(analisisIa.categoria_sugerida);
+                badgesRow.appendChild(badgeCat);
+            }
+
+            if (analisisIa.es_barrera_accesibilidad === true) {
+                const badgeAcc = document.createElement('span');
+                badgeAcc.className = 'inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200';
+                const iconAcc = document.createElement('span');
+                iconAcc.className = 'material-symbols-outlined text-[14px]';
+                iconAcc.setAttribute('aria-hidden', 'true');
+                iconAcc.textContent = 'accessible';
+                const txtAcc = document.createElement('span');
+                txtAcc.textContent = 'Barrera de Accesibilidad (ODS 10/11)';
+                badgeAcc.appendChild(iconAcc);
+                badgeAcc.appendChild(txtAcc);
+                badgesRow.appendChild(badgeAcc);
+            }
+
+            wrapper.appendChild(badgesRow);
+
+            // Resumen ejecutivo (máx 2 líneas)
+            if (analisisIa.resumen_ejecutivo) {
+                const resumenP = document.createElement('p');
+                resumenP.className = 'text-xs text-slate-700 leading-relaxed font-medium';
+                resumenP.textContent = String(analisisIa.resumen_ejecutivo);
+                wrapper.appendChild(resumenP);
+            }
+
+            // Lista de acciones tácticas para el operador
+            if (Array.isArray(analisisIa.acciones_operador) && analisisIa.acciones_operador.length > 0) {
+                const detalles = document.createElement('details');
+                detalles.className = 'group/ia pt-1 border-t border-slate-200/70';
+
+                const summary = document.createElement('summary');
+                summary.className = 'cursor-pointer select-none text-[11px] font-semibold text-slate-600 hover:text-[#C8102E] transition-colors flex items-center gap-1';
+                summary.textContent = `Acciones sugeridas para operador (${analisisIa.acciones_operador.length})`;
+                detalles.appendChild(summary);
+
+                const ul = document.createElement('ul');
+                ul.className = 'mt-1.5 space-y-1 pl-4 list-disc text-[11px] text-slate-600';
+                analisisIa.acciones_operador.forEach((paso) => {
+                    const li = document.createElement('li');
+                    li.textContent = String(paso);
+                    ul.appendChild(li);
+                });
+
+                detalles.appendChild(ul);
+                wrapper.appendChild(detalles);
+            }
+
+            container.appendChild(wrapper);
+        }
+
         function renderizarIncidente(incidente, esNuevo = false) {
             if (emptyState) emptyState.style.display = 'none';
 
@@ -753,6 +894,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     </div>
                 ` : ''}
 
+                <!-- Bloque de Triaje IA (Gemini 2.5 Flash / Fallback) renderizado vía textContent -->
+                <div class="bloque-ia-container"></div>
+
                 <!-- Expediente Clínico (SOAP): Separado solo con línea superior, rejilla de 2 columnas -->
                 <div class="border-t border-slate-100 pt-2.5 mt-0.5 text-xs text-slate-600">
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">
@@ -781,6 +925,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     </div>
                 </div>
             `;
+
+            // Poblar bloque IA de forma segura (textContent) o mostrar indicador en curso
+            aplicarAnalisisIaEnTarjeta(card, incidente.analisis_ia || null);
 
             // Aplicar estilo si ya viene en atención
             if (incidente.estado === 'EN ATENCIÓN') {
@@ -875,6 +1022,200 @@ document.addEventListener('DOMContentLoaded', () => {
             renderizarIncidente(nuevoIncidente, true);
             Toast.show(`Nueva Alerta recibida: ${nuevoIncidente.id} - ${nuevoIncidente.zona_id}`, 'error', 4000);
         });
+
+        // Actualización en tiempo real del triaje IA (Gemini 2.5 Flash / Fallback)
+        socket.on('incidente_analizado', (data) => {
+            if (!data || !data.id || !data.analisis_ia) return;
+            const card = document.getElementById(`card-${data.id}`);
+            if (card) {
+                aplicarAnalisisIaEnTarjeta(card, data.analisis_ia);
+            }
+            const urg = Number(data.analisis_ia.nivel_urgencia) || 3;
+            Toast.show(`Triaje IA listo para ${data.id} (Urgencia ${urg}/5)`, 'info', 3500);
+        });
+
+        // Controlador del Panel: Diagnóstico Preventivo con Gemini (GET /api/v1/ia/diagnostico)
+        const btnDiagnostico = document.getElementById('btn-generar-diagnostico');
+        const btnDiagnosticoTexto = document.getElementById('btn-diagnostico-texto');
+        const panelContenidoDiag = document.getElementById('diagnostico-ia-contenido');
+        const panelErrorDiag = document.getElementById('diagnostico-ia-error');
+        const badgeRiesgoDiag = document.getElementById('diagnostico-riesgo-badge');
+        const badgeFuenteDiag = document.getElementById('diagnostico-fuente-badge');
+        const metaDiag = document.getElementById('diagnostico-meta');
+        const resumenDiag = document.getElementById('diagnostico-resumen');
+        const listaZonasCriticas = document.getElementById('diagnostico-zonas-criticas');
+        const countBarrerasDiag = document.getElementById('diagnostico-barreras-count');
+        const textoInclusionDiag = document.getElementById('diagnostico-inclusion-texto');
+        const zonasBarrerasDiag = document.getElementById('diagnostico-barreras-zonas');
+        const listaRecomendacionesDiag = document.getElementById('diagnostico-recomendaciones');
+
+        function renderizarDiagnosticoCampus(payload) {
+            const diag = payload && payload.diagnostico;
+            if (!diag) return;
+
+            // Badge de riesgo general
+            if (badgeRiesgoDiag) {
+                const nivel = String(diag.nivel_riesgo_general || 'BAJO').toUpperCase();
+                let colorClasses = 'bg-emerald-50 text-emerald-800 border border-emerald-200';
+                if (nivel === 'CRÍTICO') {
+                    colorClasses = 'bg-rose-100 text-rose-800 border border-rose-300';
+                } else if (nivel === 'ALTO') {
+                    colorClasses = 'bg-rose-50 text-rose-700 border border-rose-200';
+                } else if (nivel === 'MODERADO') {
+                    colorClasses = 'bg-amber-50 text-amber-800 border border-amber-200';
+                }
+                badgeRiesgoDiag.className = `text-[11px] font-bold uppercase tracking-wide px-2.5 py-0.5 rounded-full ${colorClasses}`;
+                badgeRiesgoDiag.textContent = `Riesgo ${nivel}`;
+            }
+
+            if (badgeFuenteDiag) {
+                badgeFuenteDiag.classList.remove('hidden');
+                const fuenteStr = String(payload.fuente || 'gemini-2.5-flash');
+                badgeFuenteDiag.textContent = payload.cache_hit ? `${fuenteStr} • caché` : fuenteStr;
+            }
+
+            if (metaDiag) {
+                const hora = payload.generado_en
+                    ? new Date(payload.generado_en).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                    : '';
+                const muestra = Number(payload.muestra_analizada) || 0;
+                metaDiag.textContent = `Muestra: ${muestra} incidente(s) • ${hora}`;
+            }
+
+            if (resumenDiag) {
+                resumenDiag.textContent = String(diag.resumen_ejecutivo_campus || '');
+            }
+
+            // 1. Zonas Críticas (100% textContent)
+            if (listaZonasCriticas) {
+                listaZonasCriticas.replaceChildren();
+                const zonas = Array.isArray(diag.zonas_criticas) ? diag.zonas_criticas : [];
+                if (zonas.length === 0) {
+                    const li = document.createElement('li');
+                    li.className = 'text-slate-500 italic';
+                    li.textContent = 'Sin zonas críticas activas en la muestra reciente.';
+                    listaZonasCriticas.appendChild(li);
+                } else {
+                    zonas.forEach((z) => {
+                        const li = document.createElement('li');
+                        li.className = 'p-2 rounded-md bg-slate-50 border border-slate-200/70 space-y-0.5';
+
+                        const headerRow = document.createElement('div');
+                        headerRow.className = 'flex items-center justify-between gap-2';
+
+                        const nombreSpan = document.createElement('span');
+                        nombreSpan.className = 'font-semibold text-slate-900';
+                        nombreSpan.textContent = String(z.zona_id || '');
+
+                        const countSpan = document.createElement('span');
+                        countSpan.className = 'font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 shrink-0';
+                        countSpan.textContent = `${Number(z.incidentes_recientes) || 1} • ${String(z.nivel_alerta || 'MODERADO')}`;
+
+                        headerRow.appendChild(nombreSpan);
+                        headerRow.appendChild(countSpan);
+
+                        const causaP = document.createElement('p');
+                        causaP.className = 'text-[11px] text-slate-600 leading-snug';
+                        causaP.textContent = String(z.causa_predominante || '');
+
+                        li.appendChild(headerRow);
+                        li.appendChild(causaP);
+                        listaZonasCriticas.appendChild(li);
+                    });
+                }
+            }
+
+            // 2. Patrones de Accesibilidad (ODS 10 y 11)
+            const patrones = diag.patrones_accesibilidad || {};
+            if (countBarrerasDiag) {
+                const total = Number(patrones.total_barreras_detectadas) || 0;
+                countBarrerasDiag.textContent = `${total} barrera(s)`;
+            }
+            if (textoInclusionDiag) {
+                textoInclusionDiag.textContent = String(patrones.diagnostico_inclusion_ods || '');
+            }
+            if (zonasBarrerasDiag) {
+                zonasBarrerasDiag.replaceChildren();
+                const zBarreras = Array.isArray(patrones.zonas_con_barreras) ? patrones.zonas_con_barreras : [];
+                zBarreras.forEach((zonaNombre) => {
+                    const chip = document.createElement('span');
+                    chip.className = 'text-[11px] font-medium px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200';
+                    chip.textContent = String(zonaNombre);
+                    zonasBarrerasDiag.appendChild(chip);
+                });
+            }
+
+            // 3. 3 Recomendaciones Preventivas
+            if (listaRecomendacionesDiag) {
+                listaRecomendacionesDiag.replaceChildren();
+                const recs = Array.isArray(diag.recomendaciones_preventivas) ? diag.recomendaciones_preventivas : [];
+                recs.forEach((rec, idx) => {
+                    const li = document.createElement('li');
+                    li.className = 'p-2 rounded-md bg-emerald-50/40 border border-emerald-200/70 space-y-1';
+
+                    const topRow = document.createElement('div');
+                    topRow.className = 'flex items-center justify-between gap-2';
+
+                    const ordenSpan = document.createElement('span');
+                    ordenSpan.className = 'font-mono text-[10px] font-bold text-emerald-800';
+                    ordenSpan.textContent = `#${Number(rec.orden) || idx + 1}`;
+
+                    const areaSpan = document.createElement('span');
+                    areaSpan.className = 'text-[10px] font-semibold px-1.5 py-0.5 rounded bg-white text-emerald-800 border border-emerald-200';
+                    areaSpan.textContent = String(rec.area_responsable || '');
+
+                    topRow.appendChild(ordenSpan);
+                    topRow.appendChild(areaSpan);
+
+                    const accionP = document.createElement('p');
+                    accionP.className = 'text-xs font-medium text-slate-800 leading-snug';
+                    accionP.textContent = String(rec.accion_preventiva || '');
+
+                    const impactoP = document.createElement('p');
+                    impactoP.className = 'text-[11px] text-slate-500 leading-snug';
+                    impactoP.textContent = `Impacto: ${String(rec.impacto_esperado || '')}`;
+
+                    li.appendChild(topRow);
+                    li.appendChild(accionP);
+                    li.appendChild(impactoP);
+                    listaRecomendacionesDiag.appendChild(li);
+                });
+            }
+
+            if (panelContenidoDiag) {
+                panelContenidoDiag.classList.remove('hidden');
+            }
+        }
+
+        if (btnDiagnostico) {
+            btnDiagnostico.addEventListener('click', async () => {
+                btnDiagnostico.disabled = true;
+                if (btnDiagnosticoTexto) btnDiagnosticoTexto.textContent = 'Analizando...';
+                if (panelErrorDiag) {
+                    panelErrorDiag.classList.add('hidden');
+                    panelErrorDiag.textContent = '';
+                }
+
+                try {
+                    const res = await fetch('/api/v1/ia/diagnostico', { credentials: 'same-origin' });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) {
+                        throw new Error(data.error || `Error al consultar diagnóstico IA (${res.status})`);
+                    }
+                    renderizarDiagnosticoCampus(data);
+                    Toast.show('Diagnóstico preventivo actualizado', 'success', 3000);
+                } catch (err) {
+                    if (panelErrorDiag) {
+                        panelErrorDiag.textContent = err.message || 'No se pudo generar el diagnóstico IA.';
+                        panelErrorDiag.classList.remove('hidden');
+                    }
+                    Toast.show(err.message || 'Error al consultar diagnóstico IA', 'error');
+                } finally {
+                    btnDiagnostico.disabled = false;
+                    if (btnDiagnosticoTexto) btnDiagnosticoTexto.textContent = 'Actualizar diagnóstico IA';
+                }
+            });
+        }
 
         socket.on('incidente_actualizado', (data) => {
             const card = document.getElementById(`card-${data.id}`);

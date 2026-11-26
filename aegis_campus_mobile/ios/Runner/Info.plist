@@ -26,6 +26,10 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Aegis Campus necesita acceso al micrófono únicamente para que puedas dictar los detalles de tu reporte de emergencia por voz.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Aegis Campus utiliza el reconocimiento de voz del dispositivo para transcribir tu reporte de emergencia de forma rápida y accesible.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

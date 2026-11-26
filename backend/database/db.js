@@ -65,10 +65,18 @@ async function initDB() {
             );
         `);
 
-        // Migración dinámica: agregar columnas para alertas y correo en incidentes
+        // Migración dinámica: agregar columnas para alertas, correo y triaje IA en incidentes
         await client.query(`
             ALTER TABLE incidentes ADD COLUMN IF NOT EXISTS recibe_alertas BOOLEAN DEFAULT FALSE;
             ALTER TABLE incidentes ADD COLUMN IF NOT EXISTS correo VARCHAR(255);
+            ALTER TABLE incidentes ADD COLUMN IF NOT EXISTS analisis_ia JSONB;
+        `);
+
+        // Índice parcial idempotente para acelerar analítica de barreras de accesibilidad (ODS 10/11)
+        await client.query(`
+            CREATE INDEX IF NOT EXISTS idx_incidentes_barrera_accesibilidad
+            ON incidentes ((analisis_ia->>'es_barrera_accesibilidad'))
+            WHERE analisis_ia IS NOT NULL;
         `);
 
         // 3. Seed automático para expedientes_soap si la tabla está vacía
@@ -116,19 +124,24 @@ async function initDB() {
         // Seed de inicialización: verificar si existe algún usuario con rol 'SUPERADMIN'
         const superadminRes = await client.query("SELECT id FROM operadores WHERE rol = 'SUPERADMIN' LIMIT 1;");
         if (superadminRes.rows.length === 0) {
-            console.log('[Database] No se encontró ningún usuario con rol SUPERADMIN. Configurando administrador inicial...');
-            const defaultAdminEmail = process.env.ADMIN_EMAIL || 'admin@uvm.edu.mx';
-            const defaultPassword = process.env.ADMIN_PASSWORD || 'Aegis2026*';
-            const passwordHash = await bcrypt.hash(defaultPassword, 10);
+            const defaultAdminEmail = process.env.ADMIN_EMAIL;
+            const defaultPassword = process.env.ADMIN_PASSWORD;
 
-            await client.query(`
-                INSERT INTO operadores (email, password_hash, rol, activo)
-                VALUES ($1, $2, 'SUPERADMIN', TRUE)
-                ON CONFLICT (email) 
-                DO UPDATE SET rol = 'SUPERADMIN', activo = TRUE;
-            `, [defaultAdminEmail, passwordHash]);
+            if (!defaultAdminEmail || !defaultPassword) {
+                console.warn('[Database] No se encontró ningún usuario SUPERADMIN y ADMIN_EMAIL / ADMIN_PASSWORD no están configurados. Omitiendo creación automática.');
+            } else {
+                console.log('[Database] No se encontró ningún usuario con rol SUPERADMIN. Configurando administrador inicial desde variables de entorno...');
+                const passwordHash = await bcrypt.hash(defaultPassword, 10);
 
-            console.log(`[Database] Usuario SUPERADMIN inicial configurado (${defaultAdminEmail}).`);
+                await client.query(`
+                    INSERT INTO operadores (email, password_hash, rol, activo)
+                    VALUES ($1, $2, 'SUPERADMIN', TRUE)
+                    ON CONFLICT (email) 
+                    DO UPDATE SET rol = 'SUPERADMIN', activo = TRUE;
+                `, [defaultAdminEmail.toLowerCase().trim(), passwordHash]);
+
+                console.log(`[Database] Usuario SUPERADMIN inicial configurado (${defaultAdminEmail}).`);
+            }
         } else {
             console.log('[Database] Usuario con rol SUPERADMIN verificado en la base de datos.');
         }

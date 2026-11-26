@@ -1,37 +1,82 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
+import 'package:speech_to_text/speech_to_text.dart';
+import 'accessibility_theme.dart';
+import 'guia_asistente_screen.dart';
+import 'l10n/app_language.dart';
+import 'language_selection_screen.dart';
 
-/// URL base del servidor Aegis Campus Web en producción (Render)
-const String kBaseUrl = 'https://aegis-campus-producci-n.onrender.com';
+/// URL base del servidor Aegis Campus Web (configurable vía --dart-define=API_BASE_URL=...)
+const String kBaseUrl = String.fromEnvironment(
+  'API_BASE_URL',
+  defaultValue: 'https://aegis-campus-producci-n.onrender.com',
+);
 
 void main() {
   runApp(const AegisCampusApp());
 }
 
-class AegisCampusApp extends StatelessWidget {
+class AegisCampusApp extends StatefulWidget {
   const AegisCampusApp({super.key});
 
   @override
+  State<AegisCampusApp> createState() => _AegisCampusAppState();
+}
+
+class _AegisCampusAppState extends State<AegisCampusApp> {
+  final ValueNotifier<bool> _highContrastNotifier = ValueNotifier<bool>(false);
+  final ValueNotifier<String> _languageNotifier = ValueNotifier<String>('es');
+
+  @override
+  void dispose() {
+    _highContrastNotifier.dispose();
+    _languageNotifier.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Aegis Campus',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        useMaterial3: true,
-        colorSchemeSeed: const Color(0xFFC8102E),
-        scaffoldBackgroundColor: const Color(0xFFF0F4F9),
-      ),
-      home: const ReportarEmergenciaScreen(),
+    return ValueListenableBuilder<bool>(
+      valueListenable: _highContrastNotifier,
+      builder: (context, manualHighContrast, _) {
+        return MaterialApp(
+          title: 'Aegis Campus',
+          debugShowCheckedModeBanner: false,
+          theme: manualHighContrast
+              ? AegisThemes.highContrast
+              : AegisThemes.standard,
+          highContrastTheme: AegisThemes.highContrast,
+          home: LanguageSelectionScreen(
+            languageNotifier: _languageNotifier,
+            highContrastNotifier: _highContrastNotifier,
+            onLanguageSelectedBuilder: (_) => ReportarEmergenciaScreen(
+              highContrastNotifier: _highContrastNotifier,
+              languageNotifier: _languageNotifier,
+            ),
+          ),
+        );
+      },
     );
   }
 }
 
 class ReportarEmergenciaScreen extends StatefulWidget {
-  const ReportarEmergenciaScreen({super.key});
+  const ReportarEmergenciaScreen({
+    super.key,
+    required this.highContrastNotifier,
+    required this.languageNotifier,
+  });
+
+  final ValueNotifier<bool> highContrastNotifier;
+  final ValueNotifier<String> languageNotifier;
 
   @override
-  State<ReportarEmergenciaScreen> createState() => _ReportarEmergenciaScreenState();
+  State<ReportarEmergenciaScreen> createState() =>
+      _ReportarEmergenciaScreenState();
 }
 
 class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
@@ -39,6 +84,17 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
   final _descripcionController = TextEditingController();
   final _telefonoController = TextEditingController();
 
+  // Motores de accesibilidad por voz (STT / TTS)
+  final SpeechToText _speech = SpeechToText();
+  final FlutterTts _tts = FlutterTts();
+
+  bool _speechInitialized = false;
+  bool _isListening = false;
+  String _speechLocaleId = 'es_MX';
+  String _textoBasePrevio = '';
+  bool _ttsConfigured = false;
+
+  int _tabIndex = 0;
   String? _zonaSeleccionada;
   String? _tipoSeleccionado;
   String _severidadSeleccionada = 'MEDIA';
@@ -64,27 +120,272 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
     {'value': 'Medica', 'label': 'Emergencia Médica'},
     {'value': 'Seguridad', 'label': 'Seguridad / Vigilancia'},
     {'value': 'Incendio', 'label': 'Protección Civil / Incendio'},
+    {'value': 'Accesibilidad', 'label': 'Barrera de Accesibilidad / Inclusión'},
   ];
 
   @override
   void dispose() {
+    _speech.stop();
+    _tts.stop();
     _descripcionController.dispose();
     _telefonoController.dispose();
     super.dispose();
   }
 
+  bool _esAltoContraste(BuildContext context) {
+    return widget.highContrastNotifier.value ||
+        MediaQuery.highContrastOf(context);
+  }
+
+  void _toggleHighContrast() {
+    final nuevoEstado = !widget.highContrastNotifier.value;
+    widget.highContrastNotifier.value = nuevoEstado;
+    HapticFeedback.selectionClick();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          nuevoEstado
+              ? 'Modo de alto contraste activado.'
+              : 'Modo de alto contraste desactivado.',
+        ),
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  Future<void> _asegurarTtsConfigurado() async {
+    if (_ttsConfigured) return;
+    try {
+      final isEsMxAvailable = await _tts.isLanguageAvailable('es-MX');
+      if (isEsMxAvailable == true) {
+        await _tts.setLanguage('es-MX');
+      } else {
+        await _tts.setLanguage('es-ES');
+      }
+      await _tts.setSpeechRate(0.47);
+      await _tts.setPitch(1.0);
+      await _tts.awaitSpeakCompletion(true);
+      _ttsConfigured = true;
+    } catch (_) {
+      // Continuar de forma segura si la plataforma no expone TTS nativo
+    }
+  }
+
+  String _normalizarTexto(String texto) {
+    const mapa = {
+      'á': 'a',
+      'é': 'e',
+      'í': 'i',
+      'ó': 'o',
+      'ú': 'u',
+      'ü': 'u',
+      'ñ': 'n',
+    };
+    final lower = texto.toLowerCase();
+    final buffer = StringBuffer();
+    for (int i = 0; i < lower.length; i++) {
+      final ch = lower[i];
+      buffer.write(mapa[ch] ?? ch);
+    }
+    return buffer.toString();
+  }
+
+  /// Pre-selección asistida no intrusiva si el usuario aún no eligió tipo de incidente.
+  void _sugerirTipoDesdeDictado(String texto) {
+    if (_tipoSeleccionado != null || texto.trim().isEmpty) return;
+
+    final norm = _normalizarTexto(texto);
+    String? sugerido;
+
+    const kwAccesibilidad = [
+      'rampa',
+      'silla de ruedas',
+      'elevador',
+      'ascensor',
+      'muletas',
+      'baston',
+      'discapacidad',
+      'accesibilidad',
+    ];
+    const kwMedica = [
+      'desmayo',
+      'inconsciente',
+      'sangre',
+      'sangrado',
+      'herido',
+      'alergia',
+      'convulsion',
+      'fractura',
+    ];
+    const kwIncendio = ['humo', 'fuego', 'incendio', 'flama', 'gas'];
+
+    if (kwAccesibilidad.any(norm.contains)) {
+      sugerido = 'Accesibilidad';
+    } else if (kwMedica.any(norm.contains)) {
+      sugerido = 'Medica';
+    } else if (kwIncendio.any(norm.contains)) {
+      sugerido = 'Incendio';
+    }
+
+    if (sugerido != null && mounted) {
+      setState(() {
+        _tipoSeleccionado = sugerido;
+      });
+    }
+  }
+
+  Future<void> _alternarDictadoPorVoz() async {
+    if (_isListening) {
+      await _speech.stop();
+      if (mounted) {
+        setState(() {
+          _isListening = false;
+        });
+        _sugerirTipoDesdeDictado(_descripcionController.text);
+      }
+      return;
+    }
+
+    // Evitar colisión de audio entre TTS y micrófono
+    await _tts.stop();
+
+    if (!_speechInitialized) {
+      try {
+        final disponible = await _speech.initialize(
+          onStatus: (status) {
+            if (!mounted) return;
+            if (status == 'done' || status == 'notListening') {
+              if (_isListening) {
+                setState(() {
+                  _isListening = false;
+                });
+                _sugerirTipoDesdeDictado(_descripcionController.text);
+              }
+            }
+          },
+          onError: (error) {
+            if (!mounted) return;
+            setState(() {
+              _isListening = false;
+            });
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  'No se pudo continuar el dictado por voz (${error.errorMsg}). Puedes escribir los detalles manualmente.',
+                ),
+                behavior: SnackBarBehavior.floating,
+              ),
+            );
+          },
+        );
+
+        if (!disponible) {
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'El reconocimiento de voz no está disponible o el permiso de micrófono fue denegado.',
+              ),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+          return;
+        }
+
+        _speechInitialized = true;
+      } catch (_) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'No fue posible inicializar el micrófono en este dispositivo.',
+            ),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+        return;
+      }
+    }
+
+    // Seleccionar locale STT según idioma activo ('en' -> en_US, 'es'/'yua' -> es_MX)
+    final langActivo = widget.languageNotifier.value;
+    final targetPrefix = langActivo == 'en' ? 'en' : 'es';
+    final preferredId = langActivo == 'en' ? 'en_us' : 'es_mx';
+    final locales = await _speech.locales();
+    final exactMatch = locales.where(
+      (l) => l.localeId.toLowerCase().replaceAll('-', '_') == preferredId,
+    );
+    if (exactMatch.isNotEmpty) {
+      _speechLocaleId = exactMatch.first.localeId;
+    } else {
+      final fallback = locales.where(
+        (l) => l.localeId.toLowerCase().startsWith(targetPrefix),
+      );
+      _speechLocaleId = fallback.isNotEmpty
+          ? fallback.first.localeId
+          : (langActivo == 'en' ? 'en_US' : 'es_MX');
+    }
+
+    _textoBasePrevio = _descripcionController.text.trim();
+    HapticFeedback.mediumImpact();
+
+    if (mounted) {
+      setState(() {
+        _isListening = true;
+      });
+    }
+
+    await _speech.listen(
+      listenOptions: SpeechListenOptions(
+        localeId: _speechLocaleId,
+        listenFor: const Duration(seconds: 30),
+        pauseFor: const Duration(seconds: 4),
+        partialResults: true,
+        cancelOnError: true,
+        listenMode: ListenMode.dictation,
+      ),
+      onResult: (result) {
+        if (!mounted) return;
+        final combinado = _textoBasePrevio.isEmpty
+            ? result.recognizedWords.trim()
+            : '$_textoBasePrevio ${result.recognizedWords.trim()}'.trim();
+        final truncado =
+            combinado.length > 300 ? combinado.substring(0, 300) : combinado;
+
+        _descripcionController.value = TextEditingValue(
+          text: truncado,
+          selection: TextSelection.collapsed(offset: truncado.length),
+        );
+
+        if (result.finalResult) {
+          setState(() {
+            _isListening = false;
+          });
+          _sugerirTipoDesdeDictado(truncado);
+        }
+      },
+    );
+  }
+
   void _mostrarModalSuscripcion() {
     final emailSubController = TextEditingController();
     bool isSubscribing = false;
+    final isHighContrast = _esAltoContraste(context);
+    final lang = widget.languageNotifier.value;
 
-    showModalBottomSheet(
+    showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+        side: isHighContrast
+            ? const BorderSide(color: AegisThemes.hcText, width: 2)
+            : BorderSide.none,
       ),
       builder: (sheetContext) {
+        final cs = Theme.of(sheetContext).colorScheme;
         return StatefulBuilder(
           builder: (context, setModalState) {
             final bottomPadding = MediaQuery.of(context).viewInsets.bottom;
@@ -102,19 +403,29 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Text(
-                        'Avisos por correo',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                          color: Color(0xFF1F1F1F),
+                      Semantics(
+                        header: true,
+                        child: Text(
+                          AppStrings.t(lang, 'alerts_modal_title'),
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                            color: cs.onSurface,
+                          ),
                         ),
                       ),
                       IconButton(
                         onPressed: () => Navigator.of(sheetContext).pop(),
-                        icon: const Icon(Icons.close, size: 20, color: Color(0xFF64748B)),
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(),
+                        tooltip: 'Cerrar ventana',
+                        constraints: const BoxConstraints(
+                          minWidth: 48,
+                          minHeight: 48,
+                        ),
+                        icon: Icon(
+                          Icons.close,
+                          size: 22,
+                          color: cs.onSurfaceVariant,
+                        ),
                       ),
                     ],
                   ),
@@ -123,103 +434,161 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
                     controller: emailSubController,
                     keyboardType: TextInputType.emailAddress,
                     autofocus: true,
-                    style: const TextStyle(fontSize: 13, color: Color(0xFF1F1F1F)),
-                    decoration: _inputDecoration(
+                    style: TextStyle(fontSize: 14, color: cs.onSurface),
+                    decoration: AegisThemes.inputDecoration(
+                      context,
+                      isHighContrast: isHighContrast,
                       hintText: 'ejemplo@uvmnet.edu',
                     ),
                   ),
                   const SizedBox(height: 16),
-                  FilledButton(
-                    onPressed: isSubscribing
-                        ? null
-                        : () async {
-                            final email = emailSubController.text.trim();
-                            if (email.isEmpty || !email.contains('@')) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text('Ingrese un correo electrónico válido.'),
-                                  backgroundColor: Color(0xFFC5221F),
-                                  behavior: SnackBarBehavior.floating,
-                                ),
-                              );
-                              return;
-                            }
-
-                            setModalState(() {
-                              isSubscribing = true;
-                            });
-
-                            try {
-                              final response = await http
-                                  .post(
-                                    Uri.parse('$kBaseUrl/api/v1/suscriptores'),
-                                    headers: {'Content-Type': 'application/json'},
-                                    body: jsonEncode({'email': email}),
-                                  )
-                                  .timeout(const Duration(seconds: 15));
-
-                              if (!sheetContext.mounted) return;
-                              Navigator.of(sheetContext).pop();
-
-                              if (response.statusCode >= 200 && response.statusCode < 300) {
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 48),
+                    child: FilledButton(
+                      onPressed: isSubscribing
+                          ? null
+                          : () async {
+                              final email = emailSubController.text.trim();
+                              if (email.isEmpty || !email.contains('@')) {
                                 ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text('Suscripción activada con éxito.'),
-                                    backgroundColor: Color(0xFF137333),
+                                  SnackBar(
+                                    content: const Text(
+                                      'Ingrese un correo electrónico válido.',
+                                    ),
+                                    backgroundColor: cs.error,
                                     behavior: SnackBarBehavior.floating,
                                   ),
                                 );
-                              } else {
+                                return;
+                              }
+
+                              setModalState(() {
+                                isSubscribing = true;
+                              });
+
+                              try {
+                                final response = await http
+                                    .post(
+                                      Uri.parse('$kBaseUrl/api/v1/suscriptores'),
+                                      headers: {
+                                        'Content-Type': 'application/json',
+                                      },
+                                      body: jsonEncode({'email': email}),
+                                    )
+                                    .timeout(const Duration(seconds: 15));
+
+                                if (!sheetContext.mounted) return;
+                                Navigator.of(sheetContext).pop();
+
+                                if (response.statusCode >= 200 &&
+                                    response.statusCode < 300) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        'Suscripción activada con éxito.',
+                                        style: TextStyle(
+                                          color: isHighContrast
+                                              ? Colors.black
+                                              : Colors.white,
+                                          fontWeight: isHighContrast
+                                              ? FontWeight.w700
+                                              : FontWeight.w500,
+                                        ),
+                                      ),
+                                      backgroundColor: isHighContrast
+                                          ? AegisThemes.hcSuccess
+                                          : const Color(0xFF137333),
+                                      behavior: SnackBarBehavior.floating,
+                                    ),
+                                  );
+                                } else {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        'Error al suscribir (${response.statusCode})',
+                                      ),
+                                      backgroundColor: cs.error,
+                                      behavior: SnackBarBehavior.floating,
+                                    ),
+                                  );
+                                }
+                              } catch (e) {
+                                if (!sheetContext.mounted) return;
+                                Navigator.of(sheetContext).pop();
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   SnackBar(
-                                    content: Text('Error al suscribir (${response.statusCode})'),
-                                    backgroundColor: const Color(0xFFC5221F),
+                                    content: Text('Error de conexión: $e'),
+                                    backgroundColor: cs.error,
                                     behavior: SnackBarBehavior.floating,
                                   ),
                                 );
                               }
-                            } catch (e) {
-                              if (!sheetContext.mounted) return;
-                              Navigator.of(sheetContext).pop();
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text('Error de conexión: $e'),
-                                  backgroundColor: const Color(0xFFC5221F),
-                                  behavior: SnackBarBehavior.floating,
-                                ),
-                              );
-                            }
-                          },
-                    style: FilledButton.styleFrom(
-                      backgroundColor: const Color(0xFFC8102E),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(8),
+                            },
+                      style: FilledButton.styleFrom(
+                        backgroundColor: cs.primary,
+                        foregroundColor: cs.onPrimary,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        elevation: 0,
                       ),
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      elevation: 0,
+                      child: isSubscribing
+                          ? SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                color: cs.onPrimary,
+                                strokeWidth: 2,
+                              ),
+                            )
+                          : Text(
+                              AppStrings.t(lang, 'alerts_btn_subscribe'),
+                              style: const TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
                     ),
-                    child: isSubscribing
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(
-                              color: Colors.white,
-                              strokeWidth: 2,
-                            ),
-                          )
-                        : const Text(
-                            'Suscribirme',
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                              color: Colors.white,
-                            ),
-                          ),
                   ),
                 ],
               ),
             );
           },
+        );
+      },
+    ).whenComplete(emailSubController.dispose);
+  }
+
+  Future<void> _mostrarModalConfirmacionGuia({
+    required String incidenteId,
+    required String instruccionesPreliminares,
+  }) async {
+    await _asegurarTtsConfigurado();
+    if (!mounted) return;
+
+    final isHighContrast = _esAltoContraste(context);
+    final cs = Theme.of(context).colorScheme;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      isDismissible: false,
+      enableDrag: false,
+      backgroundColor: cs.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+        side: isHighContrast
+            ? const BorderSide(color: AegisThemes.hcText, width: 2)
+            : BorderSide.none,
+      ),
+      builder: (sheetContext) {
+        return _ConfirmacionGuiaSheet(
+          incidenteId: incidenteId,
+          instruccionesPreliminares: instruccionesPreliminares,
+          tts: _tts,
+          isHighContrast: isHighContrast,
+          lang: widget.languageNotifier.value,
         );
       },
     );
@@ -228,6 +597,13 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
   Future<void> _enviarReporte() async {
     if (!_formKey.currentState!.validate()) {
       return;
+    }
+
+    if (_isListening) {
+      await _speech.stop();
+      setState(() {
+        _isListening = false;
+      });
     }
 
     setState(() {
@@ -242,6 +618,8 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
       'severidad': _severidadSeleccionada,
       'zona_id': _zonaSeleccionada,
       'descripcion': _descripcionController.text.trim(),
+      'idioma': widget.languageNotifier.value,
+      'nivel_lectura': 'sencillo',
       'coordenadas': {
         'lat': 21.0475,
         'lng': -89.6322,
@@ -264,16 +642,13 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
       if (!mounted) return;
 
       if (response.statusCode >= 200 && response.statusCode < 300) {
-        final data = jsonDecode(response.body);
-        final incidenteId = data['incidente']?['id'] ?? 'Registrado';
-
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Reporte $incidenteId enviado con éxito.'),
-            backgroundColor: const Color(0xFF137333),
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        final incidenteId =
+            (data['incidente'] as Map<String, dynamic>?)?['id']?.toString() ??
+                'Registrado';
+        final instruccionesPreliminares =
+            data['instrucciones_preliminares']?.toString() ??
+                'Mantenga la calma en una zona segura. El centro de monitoreo fue notificado y personal del campus va en camino.';
 
         _formKey.currentState!.reset();
         _descripcionController.clear();
@@ -283,6 +658,11 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
           _tipoSeleccionado = null;
           _severidadSeleccionada = 'MEDIA';
         });
+
+        await _mostrarModalConfirmacionGuia(
+          incidenteId: incidenteId,
+          instruccionesPreliminares: instruccionesPreliminares,
+        );
       } else {
         String errorMsg = 'Error al enviar reporte (${response.statusCode})';
         try {
@@ -295,7 +675,7 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(errorMsg),
-            backgroundColor: const Color(0xFFC5221F),
+            backgroundColor: Theme.of(context).colorScheme.error,
             behavior: SnackBarBehavior.floating,
           ),
         );
@@ -305,7 +685,7 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Error de conexión con el servidor: $e'),
-          backgroundColor: const Color(0xFFC5221F),
+          backgroundColor: Theme.of(context).colorScheme.error,
           behavior: SnackBarBehavior.floating,
         ),
       );
@@ -318,136 +698,316 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
     }
   }
 
-  InputDecoration _inputDecoration({String? hintText}) {
-    return InputDecoration(
-      filled: true,
-      fillColor: Colors.white,
-      hintText: hintText,
-      hintStyle: const TextStyle(fontSize: 13, color: Color(0xFF94A3B8)),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(8),
-        borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
-      ),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(8),
-        borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(8),
-        borderSide: const BorderSide(color: Color(0xFFC8102E), width: 1.5),
-      ),
-      errorBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(8),
-        borderSide: const BorderSide(color: Color(0xFFC5221F)),
-      ),
-      focusedErrorBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(8),
-        borderSide: const BorderSide(color: Color(0xFFC5221F), width: 1.5),
-      ),
-    );
-  }
+  Widget _buildFieldLabel(
+    BuildContext context,
+    String label, {
+    required String lang,
+    bool isRequired = false,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    final reqText = isRequired
+        ? AppStrings.t(lang, 'required_semantics')
+        : AppStrings.t(lang, 'optional_semantics');
 
-  Widget _buildFieldLabel(String label, {bool isRequired = false}) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
-      child: RichText(
-        text: TextSpan(
-          text: label,
-          style: const TextStyle(
-            fontSize: 13,
-            fontWeight: FontWeight.w600,
-            color: Color(0xFF1F1F1F),
+      child: Semantics(
+        label: '$label, $reqText',
+        excludeSemantics: true,
+        child: RichText(
+          text: TextSpan(
+            text: label,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: cs.onSurface,
+            ),
+            children: isRequired
+                ? [
+                    TextSpan(
+                      text: ' *',
+                      style: TextStyle(
+                        color: cs.error,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ]
+                : [
+                    TextSpan(
+                      text: ' ${AppStrings.t(lang, 'optional_label')}',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.normal,
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
           ),
-          children: isRequired
-              ? const [
-                  TextSpan(
-                    text: ' *',
-                    style: TextStyle(
-                      color: Color(0xFFC5221F),
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ]
-              : const [
-                  TextSpan(
-                    text: ' Opcional',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.normal,
-                      color: Color(0xFF64748B),
-                    ),
-                  ),
-                ],
         ),
       ),
     );
   }
 
-  Widget _buildPrioridadRail() {
+  Widget _buildPrioridadRail(
+    BuildContext context,
+    bool isHighContrast,
+    String lang,
+  ) {
+    final cs = Theme.of(context).colorScheme;
     final opciones = [
-      {'val': 'BAJA', 'label': 'Baja', 'color': const Color(0xFF1A73E8)},
-      {'val': 'MEDIA', 'label': 'Media', 'color': const Color(0xFFE37400)},
-      {'val': 'ALTA', 'label': 'Alta', 'color': const Color(0xFFC5221F)},
+      {
+        'val': 'BAJA',
+        'label': AppStrings.t(lang, 'prio_low'),
+        'color': isHighContrast
+            ? AegisThemes.hcFocus
+            : const Color(0xFF1A73E8),
+      },
+      {
+        'val': 'MEDIA',
+        'label': AppStrings.t(lang, 'prio_med'),
+        'color': isHighContrast
+            ? AegisThemes.hcAccent
+            : const Color(0xFFE37400),
+      },
+      {
+        'val': 'ALTA',
+        'label': AppStrings.t(lang, 'prio_high'),
+        'color': isHighContrast
+            ? AegisThemes.hcError
+            : const Color(0xFFC5221F),
+      },
     ];
 
     return Container(
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
-        color: const Color(0xFFF0F4F9),
-        borderRadius: BorderRadius.circular(8),
+        color: cs.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(10),
+        border: isHighContrast
+            ? Border.all(color: cs.outline, width: 2)
+            : null,
       ),
       child: Row(
         children: opciones.map((opcion) {
-          final isSelected = _severidadSeleccionada == opcion['val'];
-          final dotColor = opcion['color'] as Color;
-          final label = opcion['label'] as String;
           final val = opcion['val'] as String;
+          final label = opcion['label'] as String;
+          final dotColor = opcion['color'] as Color;
+          final isSelected = _severidadSeleccionada == val;
 
           return Expanded(
-            child: GestureDetector(
-              onTap: () {
-                setState(() {
-                  _severidadSeleccionada = val;
-                });
-              },
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 150),
-                height: 36,
-                decoration: BoxDecoration(
-                  color: isSelected ? Colors.white : Colors.transparent,
-                  borderRadius: BorderRadius.circular(6),
-                  boxShadow: isSelected
-                      ? const [
-                          BoxShadow(
-                            color: Color(0x0A000000),
-                            blurRadius: 2,
-                            offset: Offset(0, 1),
-                          ),
-                        ]
-                      : null,
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Container(
-                      width: 6,
-                      height: 6,
+            child: Semantics(
+              button: true,
+              selected: isSelected,
+              label: '${AppStrings.t(lang, 'field_priority')} $label',
+              hint: isSelected
+                  ? 'Seleccionada actualmente'
+                  : 'Toca dos veces para seleccionar prioridad $label',
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    setState(() {
+                      _severidadSeleccionada = val;
+                    });
+                  },
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 48),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 150),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 8,
+                      ),
                       decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: dotColor,
+                        color: isSelected
+                            ? (isHighContrast
+                                ? AegisThemes.hcAccent
+                                : cs.surface)
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(8),
+                        border: isSelected && isHighContrast
+                            ? Border.all(
+                                color: AegisThemes.hcFocus,
+                                width: 2.5,
+                              )
+                            : null,
+                        boxShadow: isSelected && !isHighContrast
+                            ? const [
+                                BoxShadow(
+                                  color: Color(0x0A000000),
+                                  blurRadius: 2,
+                                  offset: Offset(0, 1),
+                                ),
+                              ]
+                            : null,
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          ExcludeSemantics(
+                            child: Container(
+                              width: 8,
+                              height: 8,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: isSelected && isHighContrast
+                                    ? Colors.black
+                                    : dotColor,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              label,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: isSelected
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                                color: isSelected
+                                    ? (isHighContrast
+                                        ? Colors.black
+                                        : cs.onSurface)
+                                    : cs.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    const SizedBox(width: 6),
-                    Text(
-                      label,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
-                        color: isSelected ? const Color(0xFF1F1F1F) : const Color(0xFF64748B),
+                  ),
+                ),
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
+
+  Future<void> _cambiarTab(int nuevoIndice) async {
+    if (_tabIndex == nuevoIndice) return;
+    await _speech.stop();
+    await _tts.stop();
+    HapticFeedback.selectionClick();
+    if (mounted) {
+      setState(() {
+        _isListening = false;
+        _tabIndex = nuevoIndice;
+      });
+    }
+  }
+
+  Widget _buildNavigationTabs(
+    BuildContext context,
+    bool isHighContrast,
+    String lang,
+  ) {
+    final cs = Theme.of(context).colorScheme;
+    final tabs = [
+      {
+        'index': 0,
+        'label': AppStrings.t(lang, 'tab_report'),
+        'icon': Icons.emergency_outlined,
+      },
+      {
+        'index': 1,
+        'label': AppStrings.t(lang, 'tab_guide'),
+        'icon': Icons.support_agent_rounded,
+      },
+    ];
+
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(10),
+        border: isHighContrast ? Border.all(color: cs.outline, width: 2) : null,
+      ),
+      child: Row(
+        children: tabs.map((tab) {
+          final idx = tab['index'] as int;
+          final label = tab['label'] as String;
+          final icon = tab['icon'] as IconData;
+          final isSelected = _tabIndex == idx;
+
+          return Expanded(
+            child: Semantics(
+              button: true,
+              selected: isSelected,
+              label: label,
+              hint: isSelected
+                  ? 'Pestaña activa'
+                  : 'Toca dos veces para cambiar a $label',
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () => _cambiarTab(idx),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 48),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 150),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: isSelected
+                            ? (isHighContrast
+                                ? AegisThemes.hcAccent
+                                : cs.primary)
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(8),
+                        border: isSelected && isHighContrast
+                            ? Border.all(
+                                color: AegisThemes.hcFocus,
+                                width: 2.5,
+                              )
+                            : null,
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          ExcludeSemantics(
+                            child: Icon(
+                              icon,
+                              size: 16,
+                              color: isSelected
+                                  ? (isHighContrast
+                                      ? Colors.black
+                                      : cs.onPrimary)
+                                  : cs.onSurfaceVariant,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              label,
+                              textAlign: TextAlign.center,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: isSelected
+                                    ? FontWeight.w700
+                                    : FontWeight.w600,
+                                color: isSelected
+                                    ? (isHighContrast
+                                        ? Colors.black
+                                        : cs.onPrimary)
+                                    : cs.onSurface,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                  ],
+                  ),
                 ),
               ),
             ),
@@ -459,115 +1019,213 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(20),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 500),
-              child: Container(
-                padding: const EdgeInsets.all(24),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: const Color(0xFFE2E8F0)),
-                ),
-                child: Form(
-                  key: _formKey,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      // Cabecera Integrada: Fila superior con botón de Alertas
-                      Row(
-                        children: [
-                          const Expanded(
-                            child: Row(
-                              children: [
-                                Icon(
-                                  Icons.shield_outlined,
-                                  color: Color(0xFFC8102E),
-                                  size: 18,
-                                ),
-                                SizedBox(width: 6),
-                                Expanded(
-                                  child: Text(
-                                    'Aegis Campus • UVM Mérida',
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w500,
-                                      color: Color(0xFF64748B),
+    final isHighContrast = _esAltoContraste(context);
+    final cs = Theme.of(context).colorScheme;
+
+    return ValueListenableBuilder<String>(
+      valueListenable: widget.languageNotifier,
+      builder: (context, lang, _) {
+        return Scaffold(
+          body: SafeArea(
+            child: Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(20),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 500),
+                  child: Container(
+                    padding: const EdgeInsets.all(24),
+                    decoration: BoxDecoration(
+                      color: cs.surface,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: cs.outline,
+                        width: isHighContrast ? 2.0 : 1.0,
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        // Cabecera Integrada: Identidad + Idioma + Alto Contraste + Alertas (>=48dp)
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Row(
+                                children: [
+                                  ExcludeSemantics(
+                                    child: Icon(
+                                      Icons.shield_outlined,
+                                      color: cs.primary,
+                                      size: 20,
                                     ),
                                   ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          TextButton.icon(
-                            onPressed: _mostrarModalSuscripcion,
-                            icon: const Icon(
-                              Icons.notifications_none_rounded,
-                              size: 16,
-                              color: Color(0xFFC8102E),
-                            ),
-                            label: const Text(
-                              'Alertas',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: Color(0xFFC8102E),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      'Aegis Campus • UVM Mérida',
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: cs.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
-                            style: TextButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                              minimumSize: Size.zero,
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            Semantics(
+                              button: true,
+                              label: AppStrings.t(lang, 'language_tooltip'),
+                              child: IconButton(
+                                onPressed: () => showLanguagePickerModal(
+                                  context,
+                                  languageNotifier: widget.languageNotifier,
+                                  isHighContrast: isHighContrast,
+                                ),
+                                tooltip: AppStrings.t(lang, 'language_tooltip'),
+                                constraints: const BoxConstraints(
+                                  minWidth: 48,
+                                  minHeight: 48,
+                                ),
+                                icon: Icon(
+                                  Icons.language,
+                                  color: cs.primary,
+                                ),
+                              ),
                             ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
+                            Semantics(
+                              button: true,
+                              toggled: isHighContrast,
+                              label: AppStrings.t(
+                                lang,
+                                'high_contrast_tooltip',
+                              ),
+                              hint: isHighContrast
+                                  ? 'Toca dos veces para desactivar'
+                                  : 'Toca dos veces para activar',
+                              child: IconButton(
+                                onPressed: _toggleHighContrast,
+                                tooltip: AppStrings.t(
+                                  lang,
+                                  'high_contrast_tooltip',
+                                ),
+                                constraints: const BoxConstraints(
+                                  minWidth: 48,
+                                  minHeight: 48,
+                                ),
+                                icon: Icon(
+                                  Icons.contrast,
+                                  color: cs.primary,
+                                ),
+                              ),
+                            ),
+                            Semantics(
+                              button: true,
+                              label:
+                                  'Suscribirse a alertas de seguridad por correo',
+                              child: TextButton.icon(
+                                onPressed: _mostrarModalSuscripcion,
+                                icon: ExcludeSemantics(
+                                  child: Icon(
+                                    Icons.notifications_none_rounded,
+                                    size: 18,
+                                    color: cs.primary,
+                                  ),
+                                ),
+                                label: Text(
+                                  AppStrings.t(lang, 'header_alerts'),
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                    color: cs.primary,
+                                  ),
+                                ),
+                                style: TextButton.styleFrom(
+                                  minimumSize: const Size(48, 48),
+                                  tapTargetSize: MaterialTapTargetSize.padded,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 8,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
 
-                      // Título
-                      const Text(
-                        'Reportar una emergencia',
-                        style: TextStyle(
-                          fontSize: 22,
-                          fontWeight: FontWeight.bold,
-                          color: Color(0xFF1F1F1F),
-                          letterSpacing: -0.3,
+                        // Navegación accesible por pestañas (>=48dp)
+                        _buildNavigationTabs(context, isHighContrast, lang),
+                        const SizedBox(height: 20),
+
+                        if (_tabIndex == 1)
+                          GuiaAsistenteScreen(
+                            baseUrl: kBaseUrl,
+                            isHighContrast: isHighContrast,
+                            languageNotifier: widget.languageNotifier,
+                            speech: _speech,
+                            tts: _tts,
+                            onEnsureTtsConfigured: _asegurarTtsConfigurado,
+                          )
+                        else
+                          Form(
+                            key: _formKey,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                // Título Principal con semántica de encabezado
+                                Semantics(
+                                  header: true,
+                                  child: Text(
+                                    AppStrings.t(lang, 'report_title'),
+                          style: TextStyle(
+                            fontSize: 22,
+                            fontWeight: FontWeight.bold,
+                            color: cs.onSurface,
+                            letterSpacing: -0.3,
+                          ),
                         ),
                       ),
                       const SizedBox(height: 4),
 
                       // Subtítulo
-                      const Text(
-                        'Envía una alerta directa al centro de monitoreo del campus.',
+                      Text(
+                        AppStrings.t(lang, 'report_subtitle'),
                         style: TextStyle(
                           fontSize: 13,
-                          color: Color(0xFF444746),
+                          color: cs.onSurfaceVariant,
                         ),
                       ),
                       const SizedBox(height: 24),
 
                       // Campo: Ubicación en el campus
-                      _buildFieldLabel('Ubicación en el campus', isRequired: true),
+                      _buildFieldLabel(
+                        context,
+                        AppStrings.t(lang, 'field_zone'),
+                        lang: lang,
+                        isRequired: true,
+                      ),
                       DropdownButtonFormField<String>(
                         initialValue: _zonaSeleccionada,
                         isExpanded: true,
                         menuMaxHeight: 350.0,
-                        decoration: _inputDecoration(
-                          hintText: 'Seleccionar área en el campus...',
+                        dropdownColor: cs.surface,
+                        decoration: AegisThemes.inputDecoration(
+                          context,
+                          isHighContrast: isHighContrast,
+                          hintText: AppStrings.t(lang, 'field_zone_hint'),
                         ),
                         items: _zonasCampus.map((zona) {
                           return DropdownMenuItem<String>(
                             value: zona,
                             child: Text(
-                              zona,
-                              style: const TextStyle(fontSize: 13, color: Color(0xFF1F1F1F)),
+                              AppStrings.zoneLabel(lang, zona),
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: cs.onSurface,
+                              ),
                             ),
                           );
                         }).toList(),
@@ -578,7 +1236,7 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
                         },
                         validator: (val) {
                           if (val == null || val.isEmpty) {
-                            return 'Seleccione la ubicación en el campus';
+                            return AppStrings.t(lang, 'field_zone_error');
                           }
                           return null;
                         },
@@ -586,20 +1244,32 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
                       const SizedBox(height: 16),
 
                       // Campo: Tipo de incidente
-                      _buildFieldLabel('Tipo de incidente', isRequired: true),
+                      _buildFieldLabel(
+                        context,
+                        AppStrings.t(lang, 'field_type'),
+                        lang: lang,
+                        isRequired: true,
+                      ),
                       DropdownButtonFormField<String>(
                         initialValue: _tipoSeleccionado,
                         isExpanded: true,
                         menuMaxHeight: 250.0,
-                        decoration: _inputDecoration(
-                          hintText: 'Seleccionar tipo...',
+                        dropdownColor: cs.surface,
+                        decoration: AegisThemes.inputDecoration(
+                          context,
+                          isHighContrast: isHighContrast,
+                          hintText: AppStrings.t(lang, 'field_type_hint'),
                         ),
                         items: _tiposIncidente.map((tipo) {
+                          final val = tipo['value']!;
                           return DropdownMenuItem<String>(
-                            value: tipo['value'],
+                            value: val,
                             child: Text(
-                              tipo['label']!,
-                              style: const TextStyle(fontSize: 13, color: Color(0xFF1F1F1F)),
+                              AppStrings.t(lang, 'type_$val'),
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: cs.onSurface,
+                              ),
                             ),
                           );
                         }).toList(),
@@ -610,83 +1280,580 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
                         },
                         validator: (val) {
                           if (val == null || val.isEmpty) {
-                            return 'Seleccione el tipo de incidente';
+                            return AppStrings.t(lang, 'field_type_error');
                           }
                           return null;
                         },
                       ),
                       const SizedBox(height: 16),
 
-                      // Campo: Prioridad (Segmented Control)
-                      _buildFieldLabel('Prioridad', isRequired: true),
-                      _buildPrioridadRail(),
+                      // Campo: Prioridad (Segmented Control accesible >=48dp)
+                      _buildFieldLabel(
+                        context,
+                        AppStrings.t(lang, 'field_priority'),
+                        lang: lang,
+                        isRequired: true,
+                      ),
+                      _buildPrioridadRail(context, isHighContrast, lang),
                       const SizedBox(height: 16),
 
-                      // Campo: Detalles de la situación (Opcional)
-                      _buildFieldLabel('Detalles de la situación'),
+                      // Campo: Detalles de la situación + Botón Dictar por voz (STT)
+                      _buildFieldLabel(
+                        context,
+                        AppStrings.t(lang, 'field_details'),
+                        lang: lang,
+                      ),
                       TextFormField(
                         controller: _descripcionController,
                         maxLines: 3,
                         maxLength: 300,
-                        style: const TextStyle(fontSize: 13, color: Color(0xFF1F1F1F)),
-                        decoration: _inputDecoration(
-                          hintText: 'Describa síntomas, personas afectadas o referencias visuales...',
+                        style: TextStyle(fontSize: 14, color: cs.onSurface),
+                        decoration: AegisThemes.inputDecoration(
+                          context,
+                          isHighContrast: isHighContrast,
+                          hintText: AppStrings.t(lang, 'field_details_hint'),
                         ).copyWith(counterText: ''),
+                      ),
+                      const SizedBox(height: 10),
+                      Semantics(
+                        button: true,
+                        label: _isListening
+                            ? AppStrings.t(lang, 'btn_voice_stop')
+                            : AppStrings.t(lang, 'btn_voice_dictate'),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(
+                            minWidth: double.infinity,
+                            minHeight: 48,
+                          ),
+                          child: OutlinedButton.icon(
+                            onPressed: _alternarDictadoPorVoz,
+                            icon: ExcludeSemantics(
+                              child: Icon(
+                                _isListening
+                                    ? Icons.stop_circle_outlined
+                                    : Icons.mic_none_rounded,
+                                size: 20,
+                                color: _isListening ? cs.error : cs.primary,
+                              ),
+                            ),
+                            label: Text(
+                              _isListening
+                                  ? AppStrings.t(lang, 'btn_voice_stop')
+                                  : AppStrings.t(lang, 'btn_voice_dictate'),
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: _isListening ? cs.error : cs.onSurface,
+                              ),
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size(double.infinity, 48),
+                              side: BorderSide(
+                                color: _isListening ? cs.error : cs.outline,
+                                width: isHighContrast || _isListening
+                                    ? 2.0
+                                    : 1.2,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 12,
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
                       const SizedBox(height: 16),
 
                       // Campo: Teléfono de contacto
-                      _buildFieldLabel('Teléfono de contacto'),
+                      _buildFieldLabel(
+                        context,
+                        AppStrings.t(lang, 'field_phone'),
+                        lang: lang,
+                      ),
                       TextFormField(
                         controller: _telefonoController,
                         keyboardType: TextInputType.phone,
                         maxLength: 30,
-                        style: const TextStyle(fontSize: 13, color: Color(0xFF1F1F1F)),
-                        decoration: _inputDecoration(
-                          hintText: 'Ej. 999-123-4567',
+                        style: TextStyle(fontSize: 14, color: cs.onSurface),
+                        decoration: AegisThemes.inputDecoration(
+                          context,
+                          isHighContrast: isHighContrast,
+                          hintText: AppStrings.t(lang, 'field_phone_hint'),
                         ).copyWith(counterText: ''),
                       ),
                       const SizedBox(height: 24),
 
-                      // Botón de Envío
-                      SizedBox(
-                        width: double.infinity,
-                        height: 44,
+                      // Botón de Envío (>=52dp sin techo fijo para escalado de fuente 200%)
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(
+                          minWidth: double.infinity,
+                          minHeight: 52,
+                        ),
                         child: FilledButton(
                           onPressed: _isLoading ? null : _enviarReporte,
                           style: FilledButton.styleFrom(
-                            backgroundColor: const Color(0xFFC8102E),
-                            disabledBackgroundColor: const Color(0x99C8102E),
+                            backgroundColor: cs.primary,
+                            foregroundColor: cs.onPrimary,
+                            disabledBackgroundColor:
+                                cs.primary.withValues(alpha: 0.55),
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(8),
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 14,
                             ),
                             elevation: 0,
                           ),
                           child: _isLoading
-                              ? const SizedBox(
-                                  width: 20,
-                                  height: 20,
+                              ? SizedBox(
+                                  width: 22,
+                                  height: 22,
                                   child: CircularProgressIndicator(
-                                    color: Colors.white,
+                                    color: cs.onPrimary,
                                     strokeWidth: 2.2,
                                   ),
                                 )
-                              : const Text(
-                                  'Enviar reporte',
-                                  style: TextStyle(
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w600,
-                                    color: Colors.white,
+                              : Text(
+                                  AppStrings.t(lang, 'btn_send_report'),
+                                  style: const TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w700,
                                   ),
                                 ),
                         ),
                       ),
-                    ],
-                  ),
+                          ],
+                        ),
+                      ),
+                  ],
                 ),
               ),
             ),
           ),
+        ),
+      ),
+    );
+      },
+    );
+  }
+}
+
+/// Hoja modal persistente y accesible que muestra la confirmación de folio,
+/// consulta las instrucciones personalizadas de Gemini (polling 2s x 3)
+/// y gestiona la lectura en voz alta respetando TalkBack/VoiceOver.
+class _ConfirmacionGuiaSheet extends StatefulWidget {
+  const _ConfirmacionGuiaSheet({
+    required this.incidenteId,
+    required this.instruccionesPreliminares,
+    required this.tts,
+    required this.isHighContrast,
+    required this.lang,
+  });
+
+  final String incidenteId;
+  final String instruccionesPreliminares;
+  final FlutterTts tts;
+  final bool isHighContrast;
+  final String lang;
+
+  @override
+  State<_ConfirmacionGuiaSheet> createState() => _ConfirmacionGuiaSheetState();
+}
+
+class _ConfirmacionGuiaSheetState extends State<_ConfirmacionGuiaSheet> {
+  late String _instruccionesActuales;
+  int? _nivelUrgencia;
+  String? _categoriaSugerida;
+  bool _esBarreraAccesibilidad = false;
+  bool _consultandoGemini = true;
+  bool _guiaGeminiLista = false;
+  bool _isSpeaking = false;
+  bool _inicioEjecutado = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _instruccionesActuales = widget.instruccionesPreliminares;
+    widget.tts.setCompletionHandler(() {
+      if (mounted) {
+        setState(() {
+          _isSpeaking = false;
+        });
+      }
+    });
+    widget.tts.setCancelHandler(() {
+      if (mounted) {
+        setState(() {
+          _isSpeaking = false;
+        });
+      }
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_inicioEjecutado) {
+      _inicioEjecutado = true;
+      final lectorSistemaActivo = MediaQuery.accessibleNavigationOf(context);
+      _ejecutarFlujoGuia(lectorSistemaActivo: lectorSistemaActivo);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.tts.stop();
+    super.dispose();
+  }
+
+  Future<void> _hablarTexto(String texto) async {
+    try {
+      if (!mounted) return;
+      setState(() {
+        _isSpeaking = true;
+      });
+      await hablarSegunIdioma(widget.tts, texto, widget.lang);
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _isSpeaking = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _detenerLectura() async {
+    await widget.tts.stop();
+    if (mounted) {
+      setState(() {
+        _isSpeaking = false;
+      });
+    }
+  }
+
+  Future<void> _ejecutarFlujoGuia({required bool lectorSistemaActivo}) async {
+    // Regla de coexistencia: si TalkBack/VoiceOver NO está activo, lee confirmación Fase 1
+    if (!lectorSistemaActivo) {
+      final msgConfirm = widget.lang == 'en'
+          ? 'Report submitted. Folio ${widget.incidenteId}. Checking safety instructions.'
+          : '${AppStrings.t(widget.lang, 'confirm_title')}. Folio ${widget.incidenteId}.';
+      unawaited(_hablarTexto(msgConfirm));
+    }
+
+    // Polling máximo 3 intentos cada 2 segundos hacia GET /api/v1/incidentes/:id/instrucciones
+    for (int intento = 0; intento < 3; intento++) {
+      if (!mounted) return;
+      await Future<void>.delayed(const Duration(seconds: 2));
+      if (!mounted) return;
+
+      try {
+        final uri = Uri.parse(
+          '$kBaseUrl/api/v1/incidentes/${Uri.encodeComponent(widget.incidenteId)}/instrucciones',
+        );
+        final res = await http.get(uri).timeout(const Duration(seconds: 5));
+        if (res.statusCode == 200) {
+          final jsonMap = jsonDecode(res.body) as Map<String, dynamic>;
+          if (jsonMap['listo'] == true && jsonMap['analisis_ia'] is Map) {
+            final ia = jsonMap['analisis_ia'] as Map<String, dynamic>;
+            final nuevasInstrucciones =
+                ia['instrucciones_usuario']?.toString().trim();
+            if (mounted) {
+              setState(() {
+                if (nuevasInstrucciones != null &&
+                    nuevasInstrucciones.isNotEmpty) {
+                  _instruccionesActuales = nuevasInstrucciones;
+                }
+                _nivelUrgencia = (ia['nivel_urgencia'] as num?)?.toInt();
+                _categoriaSugerida = ia['categoria_sugerida']?.toString();
+                _esBarreraAccesibilidad =
+                    ia['es_barrera_accesibilidad'] == true;
+                _guiaGeminiLista = true;
+                _consultandoGemini = false;
+              });
+            }
+            if (!lectorSistemaActivo && mounted) {
+              await _hablarTexto(_instruccionesActuales);
+            }
+            return;
+          }
+        }
+      } catch (_) {
+        // Reintentar silenciosamente hasta completar los 3 intentos
+      }
+    }
+
+    // Fallback local si Gemini aún no terminó o no hay señal tras los 3 intentos
+    if (mounted) {
+      setState(() {
+        _consultandoGemini = false;
+      });
+      if (!lectorSistemaActivo) {
+        await _hablarTexto(_instruccionesActuales);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final lectorSistemaActivo = MediaQuery.accessibleNavigationOf(context);
+    final bottomPadding = MediaQuery.of(context).viewInsets.bottom;
+    final lang = widget.lang;
+
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: EdgeInsets.only(
+          left: 20,
+          right: 20,
+          top: 20,
+          bottom: 24 + bottomPadding,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(
+                  child: Semantics(
+                    header: true,
+                    child: Text(
+                      AppStrings.t(lang, 'confirm_title'),
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                        color: cs.onSurface,
+                      ),
+                    ),
+                  ),
+                ),
+                IconButton(
+                  onPressed: () {
+                    widget.tts.stop();
+                    Navigator.of(context).pop();
+                  },
+                  tooltip: 'Cerrar',
+                  constraints: const BoxConstraints(
+                    minWidth: 48,
+                    minHeight: 48,
+                  ),
+                  icon: Icon(Icons.close, color: cs.onSurfaceVariant),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+
+            // Folio y badges de triaje IA
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                Chip(
+                  label: Text(
+                    'Folio: ${widget.incidenteId}',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      color: cs.onSurface,
+                    ),
+                  ),
+                  backgroundColor: cs.surfaceContainerHighest,
+                  side: BorderSide(
+                    color: cs.outline,
+                    width: widget.isHighContrast ? 2 : 1,
+                  ),
+                ),
+                if (_nivelUrgencia != null)
+                  Chip(
+                    label: Text(
+                      'Urgencia $_nivelUrgencia/5${_categoriaSugerida != null ? ' • $_categoriaSugerida' : ''}',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        color: widget.isHighContrast
+                            ? Colors.black
+                            : cs.onPrimaryContainer,
+                      ),
+                    ),
+                    backgroundColor: widget.isHighContrast
+                        ? AegisThemes.hcAccent
+                        : cs.primaryContainer,
+                  ),
+                if (_esBarreraAccesibilidad)
+                  Chip(
+                    label: Text(
+                      'Accesibilidad ODS 10/11',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        color: widget.isHighContrast
+                            ? Colors.black
+                            : cs.onSecondaryContainer,
+                      ),
+                    ),
+                    backgroundColor: widget.isHighContrast
+                        ? AegisThemes.hcFocus
+                        : cs.secondaryContainer,
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+
+            // Contenedor con liveRegion para TalkBack / VoiceOver
+            Semantics(
+              liveRegion: true,
+              child: Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: cs.outline,
+                    width: widget.isHighContrast ? 2.0 : 1.0,
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        if (_consultandoGemini) ...[
+                          SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: cs.primary,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              AppStrings.t(lang, 'confirm_polling'),
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ] else ...[
+                          ExcludeSemantics(
+                            child: Icon(
+                              Icons.health_and_safety_outlined,
+                              size: 18,
+                              color: cs.primary,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              _guiaGeminiLista
+                                  ? AppStrings.t(lang, 'confirm_instructions_ia')
+                                  : AppStrings.t(lang, 'confirm_instructions'),
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: cs.onSurface,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      _instruccionesActuales,
+                      style: TextStyle(
+                        fontSize: 15,
+                        height: 1.45,
+                        color: cs.onSurface,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+
+            // Controles grandes (>=48dp) de Lectura en Voz Alta (TTS)
+            ConstrainedBox(
+              constraints: const BoxConstraints(
+                minWidth: double.infinity,
+                minHeight: 48,
+              ),
+              child: OutlinedButton.icon(
+                onPressed: _isSpeaking
+                    ? _detenerLectura
+                    : () => _hablarTexto(_instruccionesActuales),
+                icon: ExcludeSemantics(
+                  child: Icon(
+                    _isSpeaking
+                        ? Icons.stop_rounded
+                        : Icons.volume_up_rounded,
+                    color: cs.primary,
+                  ),
+                ),
+                label: Text(
+                  _isSpeaking
+                      ? AppStrings.t(lang, 'confirm_stop_tts')
+                      : (lectorSistemaActivo
+                          ? AppStrings.t(lang, 'confirm_play_tts')
+                          : AppStrings.t(lang, 'confirm_repeat')),
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    color: cs.onSurface,
+                  ),
+                ),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(double.infinity, 48),
+                  side: BorderSide(
+                    color: cs.outline,
+                    width: widget.isHighContrast ? 2 : 1.2,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 12,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+
+            ConstrainedBox(
+              constraints: const BoxConstraints(
+                minWidth: double.infinity,
+                minHeight: 52,
+              ),
+              child: FilledButton(
+                onPressed: () {
+                  widget.tts.stop();
+                  Navigator.of(context).pop();
+                },
+                style: FilledButton.styleFrom(
+                  backgroundColor: cs.primary,
+                  foregroundColor: cs.onPrimary,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                ),
+                child: Text(
+                  AppStrings.t(lang, 'confirm_understood'),
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );

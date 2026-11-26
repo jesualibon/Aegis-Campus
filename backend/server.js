@@ -1,4 +1,5 @@
 require('dotenv').config();
+const crypto = require('crypto');
 const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
@@ -11,10 +12,25 @@ const jwt = require('jsonwebtoken');
 const bcrypt = require('bcrypt');
 const nodemailer = require('nodemailer');
 const { pool, initDB } = require('./database/db');
+const {
+    analizarIncidente,
+    generarAnalisisFallback,
+    generarDiagnosticoCampus,
+    orientarUsuario
+} = require('./services/gemini');
 
+// Validación estricta de variables de entorno obligatorias antes de iniciar el servidor
+const missingEnvVars = ['JWT_SECRET', 'DATABASE_URL'].filter((key) => !process.env[key]);
+if (missingEnvVars.length > 0) {
+    console.error(`[Aegis Campus] ERROR CRÍTICO: Faltan variables de entorno obligatorias: ${missingEnvVars.join(', ')}. Configure backend/.env o las variables de entorno en Render.`);
+    process.exit(1);
+}
+
+const JWT_SECRET = process.env.JWT_SECRET;
 const allowedOrigin = process.env.ALLOWED_ORIGIN || "*";
 
 const app = express();
+app.set('trust proxy', 1); // Proxy en la nube (Render, Nginx) para IP real en rate limiters
 const server = http.createServer(app);
 const io = new Server(server, {
     cors: {
@@ -49,7 +65,8 @@ app.use(helmet({
             imgSrc: [
                 "'self'",
                 "data:",
-                "blob:"
+                "blob:",
+                "https://api.qrserver.com"
             ],
             connectSrc: [
                 "'self'",
@@ -57,7 +74,9 @@ app.use(helmet({
                 "wss:",
                 "http:",
                 "https:"
-            ]
+            ],
+            manifestSrc: ["'self'"],
+            workerSrc: ["'self'"]
         }
     },
     crossOriginEmbedderPolicy: false
@@ -69,7 +88,7 @@ app.use(express.json({ limit: '10kb' })); // Limita tamaño del payload para evi
 app.use(express.text({ type: ['text/xml', 'application/xml', 'text/plain'], limit: '50kb' })); // Soporte XML para SOAP
 
 // URL del Puente HTTPS para despacho de correos vía Google Apps Script (Bypass de puertos SMTP en la nube)
-const GOOGLE_SCRIPT_URL = process.env.GOOGLE_SCRIPT_URL || 'https://script.google.com/macros/s/AKfycbxMrXI0F0XofNWqlSawnt7rCIRJ7FhjhDBpZ8wW-_tcWX0mImLJ2lMyq0DvNLvO2zJsSg/exec';
+const GOOGLE_SCRIPT_URL = process.env.GOOGLE_SCRIPT_URL || '';
 
 // Configuración de servicio de correo Nodemailer (Gmail nativo o SMTP personalizado como respaldo)
 const smtpUser = process.env.SMTP_USER || process.env.EMAIL_USER;
@@ -100,25 +119,39 @@ const mailTransporter = transporter;
  * Notificación asíncrona de incidentes por correo electrónico a suscriptores y red comunitaria.
  * Prioriza el puente HTTPS de Google Apps Script y utiliza Nodemailer como respaldo automático.
  */
-async function enviarNotificacionIncidente(incidente) {
+async function enviarNotificacionIncidente(incidente, analisisIa = null) {
     if (!incidente) return;
 
     const zonaLimpia = (incidente.zona_id || incidente.zona || '').replace(/\s*\([^)]*\)/g, '').trim();
     const folio = incidente.id || 'S/N';
     const tipo = incidente.tipo_emergencia || 'General';
     const prioridad = incidente.severidad || 'MEDIA';
+    const iaData = analisisIa || incidente.analisis_ia || null;
 
     const asunto = `Aviso de incidente en UVM Mérida • Folio ${folio}`;
-    const cuerpo = [
+    const lineasCuerpo = [
         'Nuevo incidente registrado en el campus UVM Mérida.',
         '',
         `Folio: ${folio}`,
         `Ubicación: ${zonaLimpia}`,
         `Tipo: ${tipo}`,
-        `Prioridad: ${prioridad}`,
-        '',
-        'El centro de monitoreo ya atiende el reporte.'
-    ].join('\n');
+        `Prioridad: ${prioridad}`
+    ];
+
+    if (iaData && typeof iaData === 'object') {
+        if (iaData.nivel_urgencia) {
+            lineasCuerpo.push(`Urgencia Triaje IA: ${iaData.nivel_urgencia}/5 (${iaData.categoria_sugerida || tipo})`);
+        }
+        if (iaData.es_barrera_accesibilidad) {
+            lineasCuerpo.push('Alerta de Accesibilidad (ODS 10/11): Barrera detectada');
+        }
+        if (iaData.resumen_ejecutivo) {
+            lineasCuerpo.push(`Resumen Ejecutivo IA: ${iaData.resumen_ejecutivo}`);
+        }
+    }
+
+    lineasCuerpo.push('', 'El centro de monitoreo ya atiende el reporte.');
+    const cuerpo = lineasCuerpo.join('\n');
 
     try {
         const emailsSet = new Set();
@@ -158,6 +191,7 @@ async function enviarNotificacionIncidente(incidente) {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     redirect: 'follow',
+                    signal: AbortSignal.timeout(8000),
                     body: JSON.stringify({
                         bcc: listaCorreos.join(','),
                         subject: asunto,
@@ -228,8 +262,7 @@ function verificarToken(req, res, next) {
     }
 
     try {
-        const secret = process.env.JWT_SECRET || 'aegis-tactical-secret-2026';
-        const decoded = jwt.verify(token, secret);
+        const decoded = jwt.verify(token, JWT_SECRET);
         req.user = decoded;
         next();
     } catch (err) {
@@ -253,6 +286,28 @@ function requerirSuperAdmin(req, res, next) {
     next();
 }
 
+// Rate Limiters para autenticación y suscripciones
+const loginLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000, // 15 minutos
+    max: 10,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: "Demasiados intentos de inicio de sesión. Por favor espere 15 minutos." }
+});
+
+const subscriberLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000, // 15 minutos
+    max: 10,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { ok: false, error: "Demasiadas solicitudes de suscripción desde esta IP. Intente más tarde." }
+});
+
+// Health Check para Render y monitoreo
+app.get('/healthz', (req, res) => {
+    return res.status(200).json({ status: 'ok' });
+});
+
 // Rutas de Vistas Web
 // Ruta de respaldo para favicon para evitar 404
 app.get('/favicon.ico', (req, res) => res.status(204).end());
@@ -267,8 +322,7 @@ app.get('/login', (req, res) => {
     const token = req.cookies && req.cookies.token;
     if (token) {
         try {
-            const secret = process.env.JWT_SECRET || 'aegis-tactical-secret-2026';
-            jwt.verify(token, secret);
+            jwt.verify(token, JWT_SECRET);
             return res.redirect('/centro-mando');
         } catch (e) {
             res.clearCookie('token');
@@ -283,7 +337,7 @@ app.get('/centro-mando', verificarToken, (req, res) => {
 });
 
 // Endpoint de autenticación táctica (Login)
-app.post('/api/v1/auth/login', async (req, res) => {
+app.post('/api/v1/auth/login', loginLimiter, async (req, res) => {
     try {
         const { email, password } = req.body || {};
         if (!email || !password) {
@@ -309,10 +363,9 @@ app.post('/api/v1/auth/login', async (req, res) => {
             return res.status(401).json({ error: "Credenciales no válidas." });
         }
 
-        const secret = process.env.JWT_SECRET || 'aegis-tactical-secret-2026';
         const token = jwt.sign(
             { id: operador.id, email: operador.email, rol: operador.rol },
-            secret,
+            JWT_SECRET,
             { expiresIn: '8h' }
         );
 
@@ -494,7 +547,7 @@ app.patch(['/api/v1/admin/operadores/:id', '/api/v1/admin/operadores/:id/desacti
 });
 
 // Ruta dedicada y segura para descarga directa del APK de Android con MIME oficial
-app.get('/descargas/aegis-campus.apk', (req, res) => {
+app.get(['/downloads/aegis-campus.apk', '/descargas/aegis-campus.apk'], (req, res) => {
     const apkPath = path.resolve(__dirname, '../frontend/descargas/aegis-campus.apk');
     res.download(apkPath, 'Aegis-Campus-UVM.apk', {
         headers: {
@@ -513,12 +566,14 @@ app.use(express.static(path.join(__dirname, '../frontend'), {
     setHeaders: (res, filePath) => {
         if (filePath.endsWith('.apk')) {
             res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+        } else if (filePath.endsWith('sw.js')) {
+            res.setHeader('Cache-Control', 'no-cache');
+        } else if (filePath.endsWith('manifest.json')) {
+            res.setHeader('Cache-Control', 'no-cache');
+            res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
         }
     }
 }));
-
-// Configurar trust proxy para proxies en la nube (ej. Render, Heroku, Nginx)
-app.set('trust proxy', 1);
 
 // Rate Limiter para reportes de emergencia
 const reportLimiter = rateLimit({
@@ -528,6 +583,29 @@ const reportLimiter = rateLimit({
     legacyHeaders: false,
     message: { error: "Demasiados reportes enviados desde esta IP. Por favor espere un momento." }
 });
+
+// Rate Limiter dedicado para analítica predictiva IA (protección de cuota Gemini)
+const iaDiagnosticoLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000, // 15 minutos
+    max: 6,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: "Límite de consultas de diagnóstico IA alcanzado. Espere unos minutos." }
+});
+
+// Caché en memoria TTL 120s para GET /api/v1/ia/diagnostico
+const DIAGNOSTICO_CACHE_TTL_MS = 120 * 1000;
+let diagnosticoCache = {
+    payload: null,
+    expiresAt: 0
+};
+
+function invalidarCacheDiagnostico() {
+    diagnosticoCache = {
+        payload: null,
+        expiresAt: 0
+    };
+}
 
 /**
  * Retorna el expediente SOAP por defecto para visitantes o casos no registrados
@@ -621,7 +699,7 @@ function validarCoordenadas(coords) {
 }
 
 // Catálogos permitidos
-const TIPOS_VALIDOS = ['Medica', 'Seguridad', 'Incendio'];
+const TIPOS_VALIDOS = ['Medica', 'Seguridad', 'Incendio', 'Accesibilidad'];
 const SEVERIDADES_VALIDAS = ['ALTA', 'MEDIA', 'BAJA'];
 
 // Ruta REST: Crear Reporte de Emergencia
@@ -712,7 +790,7 @@ app.post('/api/v1/incidentes', reportLimiter, async (req, res) => {
         // Búsqueda asíncrona parametrizada en expedientes_soap con objeto por defecto
         const expedienteSoap = await buscarExpedienteSoap(telefono, nombre_reportante);
 
-        const id = `INC-${Math.floor(1000 + Math.random() * 9000)}`;
+        const id = `INC-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
         const timestamp = new Date().toISOString();
         const estado = "REPORTADO";
         const descFinal = descripcion || "Sin descripción proporcionada.";
@@ -762,22 +840,82 @@ app.post('/api/v1/incidentes', reportLimiter, async (req, res) => {
             descripcion: nuevoIncidenteDB.descripcion,
             estado: nuevoIncidenteDB.estado,
             timestamp: nuevoIncidenteDB.timestamp,
-            expediente_soap: nuevoIncidenteDB.expediente_json
+            expediente_soap: nuevoIncidenteDB.expediente_json,
+            analisis_ia: nuevoIncidenteDB.analisis_ia || null
         };
 
-        // Emitir alerta en tiempo real al Centro de Mando Web
-        io.emit('nueva_alerta', nuevoIncidente);
+        const idioma = sanitizeString(req.body?.idioma || '', 10).toLowerCase() || undefined;
+        const nivel_lectura = sanitizeString(req.body?.nivel_lectura || '', 30).toLowerCase() || undefined;
+
+        // Invalidar caché de diagnóstico predictivo al ingresar un nuevo incidente
+        invalidarCacheDiagnostico();
+
+        // Guía preliminar síncrona (<1ms) mediante motor heurístico para latencia cero en el cliente
+        const preliminar = generarAnalisisFallback({
+            tipo_emergencia: nuevoIncidente.tipo_emergencia,
+            severidad: nuevoIncidente.severidad,
+            zona_id: nuevoIncidente.zona_id,
+            descripcion: nuevoIncidente.descripcion,
+            idioma,
+            nivel_lectura
+        });
+
+        // Emitir alerta en tiempo real exclusivamente a operadores autenticados en el Centro de Mando Web
+        io.to('operadores').emit('nueva_alerta', nuevoIncidente);
 
         // Despacho en segundo plano asíncrono (sin bloquear la respuesta HTTP 201)
-        setImmediate(() => {
-            enviarNotificacionIncidente(nuevoIncidente).catch(err => {
-                console.error('[Email] Error en despacho asíncrono de notificación:', err);
-            });
+        setImmediate(async () => {
+            let analisisPersistido = null;
+            try {
+                // Regla estricta de privacidad: solo se envían los campos operativos permitidos
+                const { analisis_ia, fuente_ia } = await analizarIncidente({
+                    tipo_emergencia: nuevoIncidente.tipo_emergencia,
+                    severidad: nuevoIncidente.severidad,
+                    zona_id: nuevoIncidente.zona_id,
+                    descripcion: nuevoIncidente.descripcion,
+                    idioma,
+                    nivel_lectura
+                });
+
+                analisisPersistido = analisis_ia;
+
+                // Persistir resultado validado en Neon PostgreSQL (columna JSONB)
+                await pool.query(
+                    'UPDATE incidentes SET analisis_ia = $1::jsonb WHERE id = $2;',
+                    [JSON.stringify(analisis_ia), nuevoIncidente.id]
+                );
+
+                // Invalidar caché para que el siguiente diagnóstico refleje el nuevo analisis_ia
+                invalidarCacheDiagnostico();
+
+                // Emitir actualización en tiempo real exclusivamente a la sala de operadores
+                io.to('operadores').emit('incidente_analizado', {
+                    id: nuevoIncidente.id,
+                    analisis_ia,
+                    fuente_ia
+                });
+            } catch (iaErr) {
+                console.error('[Gemini IA] Error en orquestación asíncrona de triaje:', iaErr);
+            }
+
+            try {
+                await enviarNotificacionIncidente(nuevoIncidente, analisisPersistido);
+            } catch (mailErr) {
+                console.error('[Email] Error en despacho asíncrono de notificación:', mailErr);
+            }
         });
 
         return res.status(201).json({
             mensaje: "Emergencia registrada y transmitida al Centro de Mando con éxito.",
-            incidente: nuevoIncidente
+            incidente: {
+                id: nuevoIncidente.id,
+                zona_id: nuevoIncidente.zona_id,
+                tipo_emergencia: nuevoIncidente.tipo_emergencia,
+                severidad: nuevoIncidente.severidad,
+                estado: nuevoIncidente.estado,
+                timestamp: nuevoIncidente.timestamp
+            },
+            instrucciones_preliminares: preliminar.instrucciones_usuario
         });
     } catch (err) {
         console.error('[Database] Error al registrar incidente:', err);
@@ -785,12 +923,39 @@ app.post('/api/v1/incidentes', reportLimiter, async (req, res) => {
     }
 });
 
-// Ruta REST: Obtener incidentes activos para el mapa desde la base de datos
-app.get('/api/v1/incidentes/activos', async (req, res) => {
+// Ruta REST Pública (ODS 10 - Puentes de oportunidad): Asistente de orientación inclusiva en lenguaje claro
+app.post('/api/v1/asistente', reportLimiter, async (req, res) => {
+    try {
+        const rawPregunta = req.body && typeof req.body.pregunta === 'string' ? req.body.pregunta : '';
+        const pregunta = sanitizeString(rawPregunta, 500);
+
+        if (!pregunta) {
+            return res.status(400).json({ error: "Debe proporcionar una pregunta válida." });
+        }
+
+        const rawPerfil = (req.body && typeof req.body.perfil === 'object' && req.body.perfil !== null)
+            ? req.body.perfil
+            : {};
+
+        const perfil = {
+            idioma: sanitizeString(rawPerfil.idioma || req.body?.idioma || 'es', 10).toLowerCase(),
+            nivel: sanitizeString(rawPerfil.nivel || req.body?.nivel || 'sencillo', 30).toLowerCase()
+        };
+
+        const orientacion = await orientarUsuario(pregunta, perfil);
+        return res.status(200).json(orientacion);
+    } catch (err) {
+        console.error('[Gemini IA] Error en POST /api/v1/asistente:', err);
+        return res.status(500).json({ error: "Error interno al procesar la orientación." });
+    }
+});
+
+// Ruta REST: Obtener incidentes activos para el mapa desde la base de datos (Protegida con JWT)
+app.get('/api/v1/incidentes/activos', verificarToken, async (req, res) => {
     try {
         const queryText = `
             SELECT id, telefono, tipo_emergencia, severidad, zona_id, 
-                   lat, lng, descripcion, estado, timestamp, expediente_json
+                   lat, lng, descripcion, estado, timestamp, expediente_json, analisis_ia
             FROM incidentes
             WHERE estado IN ('REPORTADO', 'EN ATENCIÓN')
             ORDER BY timestamp DESC
@@ -813,6 +978,7 @@ app.get('/api/v1/incidentes/activos', async (req, res) => {
             estado: row.estado,
             timestamp: row.timestamp,
             expediente_soap: row.expediente_json,
+            analisis_ia: row.analisis_ia || null,
             nombre_reportante: row.expediente_json?.titular || 'Anónimo'
         }));
 
@@ -820,6 +986,44 @@ app.get('/api/v1/incidentes/activos', async (req, res) => {
     } catch (err) {
         console.error('[Database] Error al consultar incidentes activos:', err);
         res.status(500).json({ error: "Error interno al consultar incidentes activos." });
+    }
+});
+
+// Ruta REST Pública (Zero-PII): Consultar instrucciones de seguridad generadas por IA para lectura TTS/reportante
+app.get('/api/v1/incidentes/:id/instrucciones', reportLimiter, async (req, res) => {
+    try {
+        const id = sanitizeString(req.params.id || '', 100);
+        if (!id) {
+            return res.status(400).json({ error: "Identificador de incidente no válido." });
+        }
+
+        const { rows } = await pool.query(
+            'SELECT id, analisis_ia FROM incidentes WHERE id = $1 LIMIT 1;',
+            [id]
+        );
+
+        if (rows.length === 0) {
+            return res.status(404).json({ error: `Incidente ${id} no encontrado.` });
+        }
+
+        const ia = rows[0].analisis_ia;
+        const listo = Boolean(ia && typeof ia === 'object');
+
+        return res.json({
+            id: rows[0].id,
+            listo,
+            analisis_ia: listo
+                ? {
+                    categoria_sugerida: ia.categoria_sugerida,
+                    nivel_urgencia: ia.nivel_urgencia,
+                    es_barrera_accesibilidad: Boolean(ia.es_barrera_accesibilidad),
+                    instrucciones_usuario: ia.instrucciones_usuario
+                }
+                : null
+        });
+    } catch (err) {
+        console.error('[Database] Error al consultar instrucciones IA del incidente:', err);
+        return res.status(500).json({ error: "Error interno al consultar las instrucciones del incidente." });
     }
 });
 
@@ -848,12 +1052,13 @@ app.patch('/api/v1/incidentes/:id', verificarToken, async (req, res) => {
         }
 
         const incidenteActualizado = rows[0];
+        invalidarCacheDiagnostico();
 
-        // Emitir evento WebSocket según el ciclo de vida
+        // Emitir evento WebSocket según el ciclo de vida exclusivamente a operadores autenticados
         if (estado === 'EN ATENCIÓN') {
-            io.emit('incidente_actualizado', incidenteActualizado);
+            io.to('operadores').emit('incidente_actualizado', incidenteActualizado);
         } else if (estado === 'RESUELTO') {
-            io.emit('incidente_resuelto', { id: Number(id) || id });
+            io.to('operadores').emit('incidente_resuelto', { id: Number(id) || id });
         }
 
         return res.json({
@@ -866,8 +1071,52 @@ app.patch('/api/v1/incidentes/:id', verificarToken, async (req, res) => {
     }
 });
 
-// Endpoint Directo para Suscripción de Alertas por Correo (Ruta 100% PÚBLICA)
-app.post(['/api/v1/suscriptores', '/api/v1/comunidad/suscribir'], async (req, res) => {
+// Endpoint de Analítica Predictiva IA del Campus (Protegido con JWT + Rate Limit + Caché TTL 120s)
+app.get(['/api/v1/ia/diagnostico', '/api/v1/diagnostico'], verificarToken, iaDiagnosticoLimiter, async (req, res) => {
+    try {
+        const ahora = Date.now();
+        if (diagnosticoCache.payload && ahora < diagnosticoCache.expiresAt) {
+            return res.json({
+                ...diagnosticoCache.payload,
+                cache_hit: true
+            });
+        }
+
+        // Consulta estrictamente anonimizada de los últimos 20 incidentes (Zero-PII)
+        const queryUltimos = `
+            SELECT id, tipo_emergencia, severidad, zona_id,
+                   descripcion, estado, timestamp, analisis_ia
+            FROM incidentes
+            ORDER BY timestamp DESC
+            LIMIT 20;
+        `;
+        const { rows } = await pool.query(queryUltimos);
+        const { diagnostico, fuente } = await generarDiagnosticoCampus(rows);
+
+        const payloadBase = {
+            generado_en: new Date().toISOString(),
+            muestra_analizada: rows.length,
+            fuente,
+            diagnostico
+        };
+
+        diagnosticoCache = {
+            payload: payloadBase,
+            expiresAt: Date.now() + DIAGNOSTICO_CACHE_TTL_MS
+        };
+
+        return res.json({
+            ...payloadBase,
+            cache_hit: false
+        });
+    } catch (err) {
+        console.error('[Gemini IA] Error al generar diagnóstico predictivo:', err);
+        return res.status(500).json({ error: "Error interno al generar el diagnóstico predictivo del campus." });
+    }
+});
+
+// Endpoint Directo para Suscripción de Alertas por Correo (Ruta 100% PÚBLICA con rate limit)
+app.post(['/api/v1/suscriptores', '/api/v1/comunidad/suscribir'], subscriberLimiter, async (req, res) => {
     try {
         const rawEmail = req.body ? (req.body.email || req.body.correo || '') : '';
         const email = rawEmail.toString().trim().toLowerCase();
@@ -897,13 +1146,14 @@ app.post(['/api/v1/suscriptores', '/api/v1/comunidad/suscribir'], async (req, re
     }
 });
 
-// Ruta especial para la Expo: Limpiar el tablero y archivar incidentes (Protegida con verificarToken)
-app.post('/api/v1/expo/reset', verificarToken, async (req, res) => {
+// Ruta especial para la Expo: Limpiar el tablero y archivar incidentes (Protegida con JWT + SUPERADMIN)
+app.post('/api/v1/expo/reset', verificarToken, requerirSuperAdmin, async (req, res) => {
     try {
         await pool.query(
             "UPDATE incidentes SET estado = 'ARCHIVADO' WHERE estado IN ('REPORTADO', 'EN ATENCIÓN');"
         );
-        io.emit('limpiar_mapa', {});
+        invalidarCacheDiagnostico();
+        io.to('operadores').emit('limpiar_mapa', {});
         return res.json({ mensaje: "Tablero reiniciado y registros archivados con éxito." });
     } catch (dbErr) {
         console.error('[Database] Error al archivar incidentes en PostgreSQL:', dbErr.message);
@@ -976,9 +1226,50 @@ app.post('/soap/ExpedienteMedicoService', async (req, res) => {
     }
 });
 
-// Gestión de conexiones de Socket.io
+// Manejador 404 explícito al final de todas las rutas y estáticos
+app.use((req, res) => {
+    if (req.path.startsWith('/api/')) {
+        return res.status(404).json({ error: "Recurso API no encontrado." });
+    }
+    return res.status(404).sendFile(path.resolve(__dirname, '../frontend/reportar.html'));
+});
+
+/**
+ * Extrae una cookie específica del encabezado HTTP Cookie del handshake de Socket.io
+ */
+function obtenerCookieDeHeader(cookieHeader, nombre) {
+    if (!cookieHeader || typeof cookieHeader !== 'string') return null;
+    const partes = cookieHeader.split(';');
+    for (const parte of partes) {
+        const idx = parte.indexOf('=');
+        if (idx === -1) continue;
+        const clave = parte.slice(0, idx).trim();
+        if (clave === nombre) {
+            return decodeURIComponent(parte.slice(idx + 1).trim());
+        }
+    }
+    return null;
+}
+
+// Gestión de conexiones de Socket.io con autenticación JWT por cookie
 io.on('connection', (socket) => {
-    console.log(`[Socket.io] Nuevo cliente conectado: ${socket.id}`);
+    const cookieToken = obtenerCookieDeHeader(socket.handshake.headers.cookie, 'token');
+    const authToken = socket.handshake.auth && socket.handshake.auth.token;
+    const token = cookieToken || authToken;
+
+    if (token) {
+        try {
+            const decoded = jwt.verify(token, JWT_SECRET);
+            socket.user = decoded;
+            socket.join('operadores');
+            console.log(`[Socket.io] Operador autenticado conectado: ${socket.id} (${decoded.email})`);
+        } catch (err) {
+            console.warn(`[Socket.io] Conexión con token inválido rechazada de sala operadores: ${socket.id}`);
+        }
+    } else {
+        console.log(`[Socket.io] Cliente sin sesión conectado (sin acceso a sala operadores): ${socket.id}`);
+    }
+
     socket.on('disconnect', () => {
         console.log(`[Socket.io] Cliente desconectado: ${socket.id}`);
     });

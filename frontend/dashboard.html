@@ -15,6 +15,16 @@
     <link rel="stylesheet" href="css/styles.css">
     <!-- Favicon: Escudo SVG embebido -->
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23C8102E'%3E%3Cpath d='M12 2L4 5v6.09c0 5.05 3.41 9.76 8 10.91 4.59-1.15 8-5.86 8-10.91V5l-8-3zm0 4c1.66 0 3 1.34 3 3s-1.34 3-3 3-3-1.34-3-3 1.34-3 3-3zm0 14.9c-2.73-1.08-4.98-3.48-5.71-6.4 1.13-1.11 3.52-1.75 5.71-1.75s4.58.64 5.71 1.75c-.73 2.92-2.98 5.32-5.71 6.4z'/%3E%3C/svg%3E">
+    <!-- PWA Web App Manifest & Theme -->
+    <link rel="manifest" href="/manifest.json">
+    <meta name="theme-color" content="#C8102E">
+    <meta name="application-name" content="Aegis Campus">
+    <!-- Compatibilidad iOS / iPadOS (Safari Add to Home Screen) -->
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="Aegis Campus">
+    <link rel="apple-touch-icon" sizes="180x180" href="/img/icons/apple-touch-icon.png">
 </head>
 <body class="min-h-screen bg-slate-100 text-slate-800 font-['Montserrat',sans-serif] antialiased selection:bg-red-100 selection:text-[#C8102E] flex flex-col">
     
@@ -113,7 +123,79 @@
 
     <!-- Área de Trabajo Equilibrada (Cuadrícula 12 Columnas) -->
     <main class="flex-grow max-w-[1440px] w-full mx-auto p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        
+
+        <!-- Panel Superior: Diagnóstico Preventivo con Gemini (lg:col-span-12) -->
+        <section id="panel-diagnostico-ia" class="lg:col-span-12 bg-white border border-slate-200 rounded-xl p-5 shadow-xs">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div class="flex items-start sm:items-center gap-3">
+                    <div class="w-10 h-10 rounded-lg bg-red-50 text-[#C8102E] flex items-center justify-center border border-red-100 shrink-0">
+                        <span class="material-symbols-outlined text-[22px]" aria-hidden="true">psychology</span>
+                    </div>
+                    <div>
+                        <div class="flex items-center gap-2 flex-wrap">
+                            <h2 class="text-base font-bold text-slate-900 tracking-tight">Diagnóstico Preventivo con Gemini</h2>
+                            <span id="diagnostico-riesgo-badge" class="hidden text-[11px] font-bold uppercase tracking-wide px-2.5 py-0.5 rounded-full"></span>
+                            <span id="diagnostico-fuente-badge" class="hidden font-mono text-[11px] text-slate-500 bg-slate-100 px-2 py-0.5 rounded border border-slate-200"></span>
+                        </div>
+                        <p class="text-xs text-slate-500 mt-0.5">Analítica predictiva y patrones de inclusión (ODS 10 y ODS 11) sobre los últimos 20 incidentes del campus.</p>
+                    </div>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                    <button type="button" id="btn-generar-diagnostico" class="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-[#C8102E] hover:bg-[#A60D26] text-white transition-colors cursor-pointer active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed">
+                        <span class="material-symbols-outlined text-[16px]" aria-hidden="true">auto_awesome</span>
+                        <span id="btn-diagnostico-texto">Analizar campus con IA</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Aviso de error de diagnóstico -->
+            <div id="diagnostico-ia-error" role="alert" class="hidden mt-4 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 px-3.5 py-2.5 text-xs font-medium"></div>
+
+            <!-- Contenido Dinámico del Diagnóstico (Oculto hasta que el operador lo solicite) -->
+            <div id="diagnostico-ia-contenido" class="hidden mt-4 pt-4 border-t border-slate-100 space-y-4">
+                <div class="bg-slate-50 border border-slate-200/80 rounded-lg p-3.5">
+                    <div class="flex items-center justify-between flex-wrap gap-2 mb-1">
+                        <span class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Resumen Ejecutivo del Campus</span>
+                        <span id="diagnostico-meta" class="font-mono text-[11px] text-slate-400"></span>
+                    </div>
+                    <p id="diagnostico-resumen" class="text-sm text-slate-800 leading-relaxed"></p>
+                </div>
+
+                <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                    <!-- Columna 1: Zonas Críticas -->
+                    <div class="bg-white border border-slate-200 rounded-lg p-3.5 flex flex-col gap-2">
+                        <div class="flex items-center gap-1.5 text-xs font-bold text-slate-800 uppercase tracking-wide">
+                            <span class="material-symbols-outlined text-[17px] text-[#C8102E]" aria-hidden="true">location_on</span>
+                            <span>Zonas Críticas</span>
+                        </div>
+                        <ul id="diagnostico-zonas-criticas" class="space-y-2 text-xs text-slate-700"></ul>
+                    </div>
+
+                    <!-- Columna 2: Patrones de Accesibilidad (ODS 10 y 11) -->
+                    <div class="bg-white border border-slate-200 rounded-lg p-3.5 flex flex-col gap-2">
+                        <div class="flex items-center justify-between gap-2">
+                            <div class="flex items-center gap-1.5 text-xs font-bold text-slate-800 uppercase tracking-wide">
+                                <span class="material-symbols-outlined text-[17px] text-indigo-600" aria-hidden="true">accessible</span>
+                                <span>Accesibilidad (ODS 10/11)</span>
+                            </div>
+                            <span id="diagnostico-barreras-count" class="font-mono text-[11px] font-semibold px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-100"></span>
+                        </div>
+                        <p id="diagnostico-inclusion-texto" class="text-xs text-slate-700 leading-relaxed"></p>
+                        <div id="diagnostico-barreras-zonas" class="flex flex-wrap gap-1.5 pt-1"></div>
+                    </div>
+
+                    <!-- Columna 3: 3 Recomendaciones Preventivas -->
+                    <div class="bg-white border border-slate-200 rounded-lg p-3.5 flex flex-col gap-2">
+                        <div class="flex items-center gap-1.5 text-xs font-bold text-slate-800 uppercase tracking-wide">
+                            <span class="material-symbols-outlined text-[17px] text-emerald-600" aria-hidden="true">verified_user</span>
+                            <span>3 Recomendaciones Preventivas</span>
+                        </div>
+                        <ol id="diagnostico-recomendaciones" class="space-y-2 text-xs text-slate-700"></ol>
+                    </div>
+                </div>
+            </div>
+        </section>
+
         <!-- Panel Izquierdo: Mapa del Campus (lg:col-span-7) -->
         <section class="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-5 shadow-xs">
             <!-- Cabecera limpia -->
