@@ -335,8 +335,8 @@ app.get('/healthz', (req, res) => {
 // Ruta de respaldo para favicon para evitar 404
 app.get('/favicon.ico', (req, res) => res.status(204).end());
 
-// 1. Ruta raíz: Flutter Web si existe, o vista móvil pública heredada (100% PÚBLICA)
-app.get('/', (req, res) => {
+// 1. Ruta raíz y /app: Flutter Web si existe, o vista móvil pública heredada (100% PÚBLICA)
+app.get(['/', '/app'], (req, res) => {
     if (hasFlutterWeb) {
         return res.sendFile(path.join(flutterWebDir, 'index.html'));
     }
