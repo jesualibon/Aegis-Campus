@@ -5,6 +5,7 @@ import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
+import 'package:speech_to_text/speech_recognition_error.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 import 'accessibility_theme.dart';
 import 'l10n/app_language.dart';
@@ -54,9 +55,7 @@ class _GuiaAsistenteScreenState extends State<GuiaAsistenteScreen> {
     {'value': 'yua', 'label': "Maaya T'aan"},
   ];
 
-  @override
-  void initState() {
-    super.initState();
+  void _configurarTtsHandlers() {
     widget.tts.setCompletionHandler(() {
       if (mounted) {
         setState(() {
@@ -74,11 +73,47 @@ class _GuiaAsistenteScreenState extends State<GuiaAsistenteScreen> {
   }
 
   @override
+  void initState() {
+    super.initState();
+    _configurarTtsHandlers();
+  }
+
+  @override
   void dispose() {
+    widget.speech.statusListener = null;
+    widget.speech.errorListener = null;
+    widget.tts.setCompletionHandler(() {});
+    widget.tts.setCancelHandler(() {});
     widget.speech.stop();
     widget.tts.stop();
     _preguntaController.dispose();
     super.dispose();
+  }
+
+  void _onSpeechStatus(String status) {
+    if (!mounted) return;
+    if (status == 'done' || status == 'notListening') {
+      if (_isListening) {
+        setState(() {
+          _isListening = false;
+        });
+      }
+    }
+  }
+
+  void _onSpeechError(SpeechRecognitionError error) {
+    if (!mounted) return;
+    setState(() {
+      _isListening = false;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'No se pudo continuar el dictado por voz (${error.errorMsg}).',
+        ),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
   }
 
   Future<void> _alternarDictadoPorVoz() async {
@@ -102,30 +137,8 @@ class _GuiaAsistenteScreenState extends State<GuiaAsistenteScreen> {
     if (!_speechInitialized) {
       try {
         final disponible = await widget.speech.initialize(
-          onStatus: (status) {
-            if (!mounted) return;
-            if (status == 'done' || status == 'notListening') {
-              if (_isListening) {
-                setState(() {
-                  _isListening = false;
-                });
-              }
-            }
-          },
-          onError: (error) {
-            if (!mounted) return;
-            setState(() {
-              _isListening = false;
-            });
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(
-                  'No se pudo continuar el dictado por voz (${error.errorMsg}).',
-                ),
-                behavior: SnackBarBehavior.floating,
-              ),
-            );
-          },
+          onStatus: _onSpeechStatus,
+          onError: _onSpeechError,
         );
 
         if (!disponible) {
@@ -196,6 +209,9 @@ class _GuiaAsistenteScreenState extends State<GuiaAsistenteScreen> {
       });
     }
 
+    widget.speech.statusListener = _onSpeechStatus;
+    widget.speech.errorListener = _onSpeechError;
+
     await widget.speech.listen(
       listenOptions: SpeechListenOptions(
         localeId: _speechLocaleId,
@@ -242,6 +258,7 @@ class _GuiaAsistenteScreenState extends State<GuiaAsistenteScreen> {
     await widget.onEnsureTtsConfigured();
     try {
       if (!mounted) return;
+      _configurarTtsHandlers();
       setState(() {
         _isSpeaking = true;
       });
@@ -283,12 +300,14 @@ class _GuiaAsistenteScreenState extends State<GuiaAsistenteScreen> {
 
     if (_isListening) {
       await widget.speech.stop();
+      if (!mounted) return;
       setState(() {
         _isListening = false;
       });
     }
 
     await _detenerVoz();
+    if (!mounted) return;
 
     setState(() {
       _isLoading = true;
@@ -308,7 +327,7 @@ class _GuiaAsistenteScreenState extends State<GuiaAsistenteScreen> {
               },
             }),
           )
-          .timeout(const Duration(seconds: 15));
+          .timeout(const Duration(seconds: 60));
 
       if (!mounted) return;
 
@@ -352,18 +371,19 @@ class _GuiaAsistenteScreenState extends State<GuiaAsistenteScreen> {
     }
   }
 
-  Widget _buildSectionTitle(String text) {
+  Widget _buildSectionTitle(String text, {bool excludeSemantics = false}) {
     final cs = Theme.of(context).colorScheme;
+    final label = Text(
+      text,
+      style: TextStyle(
+        fontSize: 13,
+        fontWeight: FontWeight.w700,
+        color: cs.onSurface,
+      ),
+    );
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
-      child: Text(
-        text,
-        style: TextStyle(
-          fontSize: 13,
-          fontWeight: FontWeight.w700,
-          color: cs.onSurface,
-        ),
-      ),
+      child: excludeSemantics ? ExcludeSemantics(child: label) : label,
     );
   }
 
@@ -375,41 +395,36 @@ class _GuiaAsistenteScreenState extends State<GuiaAsistenteScreen> {
     final cs = Theme.of(context).colorScheme;
     final hc = widget.isHighContrast;
 
-    return Semantics(
-      button: true,
-      selected: selected,
-      label: label,
-      child: ChoiceChip(
-        label: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
-              color: selected
-                  ? (hc ? Colors.black : cs.onPrimary)
-                  : cs.onSurface,
-            ),
+    return ChoiceChip(
+      label: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+            color: selected
+                ? (hc ? Colors.black : cs.onPrimary)
+                : cs.onSurface,
           ),
         ),
-        selected: selected,
-        onSelected: (_) {
-          HapticFeedback.selectionClick();
-          onSelected();
-        },
-        selectedColor: hc ? AegisThemes.hcAccent : cs.primary,
-        backgroundColor: hc ? AegisThemes.hcSurface : cs.surfaceContainerHighest,
-        checkmarkColor: hc ? Colors.black : cs.onPrimary,
-        side: BorderSide(
-          color: selected
-              ? (hc ? AegisThemes.hcFocus : cs.primary)
-              : cs.outline,
-          width: hc ? 2.0 : 1.2,
-        ),
-        materialTapTargetSize: MaterialTapTargetSize.padded,
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       ),
+      selected: selected,
+      onSelected: (_) {
+        HapticFeedback.selectionClick();
+        onSelected();
+      },
+      selectedColor: hc ? AegisThemes.hcAccent : cs.primary,
+      backgroundColor: hc ? AegisThemes.hcSurface : cs.surfaceContainerHighest,
+      checkmarkColor: hc ? Colors.black : cs.onPrimary,
+      side: BorderSide(
+        color: selected
+            ? (hc ? AegisThemes.hcFocus : cs.primary)
+            : cs.outline,
+        width: hc ? 2.0 : 1.2,
+      ),
+      materialTapTargetSize: MaterialTapTargetSize.padded,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
     );
   }
 
@@ -491,33 +506,41 @@ class _GuiaAsistenteScreenState extends State<GuiaAsistenteScreen> {
           spacing: 8,
           runSpacing: 8,
           children: AppStrings.quickExamples(lang).map((ejemplo) {
-            return Semantics(
-              button: true,
-              label: 'Usar ejemplo: $ejemplo',
-              child: ActionChip(
-                label: Text(
-                  ejemplo,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: cs.onSurface,
-                  ),
-                ),
-                backgroundColor:
-                    hc ? AegisThemes.hcSurface : cs.surfaceContainerHighest,
+            return Material(
+              color: hc ? AegisThemes.hcSurface : cs.surfaceContainerHighest,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
                 side: BorderSide(
                   color: cs.outline,
                   width: hc ? 1.8 : 1.0,
                 ),
-                materialTapTargetSize: MaterialTapTargetSize.padded,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                onPressed: () {
+              ),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(8),
+                onTap: () {
                   HapticFeedback.selectionClick();
                   setState(() {
                     _preguntaController.text = ejemplo;
                   });
                 },
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 44),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    child: Text(
+                      ejemplo,
+                      softWrap: true,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: cs.onSurface,
+                      ),
+                    ),
+                  ),
+                ),
               ),
             );
           }).toList(),
@@ -525,64 +548,65 @@ class _GuiaAsistenteScreenState extends State<GuiaAsistenteScreen> {
         const SizedBox(height: 16),
 
         // Campo de consulta
-        _buildSectionTitle(AppStrings.t(lang, 'guide_question_label')),
-        TextField(
-          controller: _preguntaController,
-          maxLines: 3,
-          maxLength: 300,
-          style: TextStyle(fontSize: 14, color: cs.onSurface),
-          decoration: AegisThemes.inputDecoration(
-            context,
-            isHighContrast: hc,
-            hintText: AppStrings.t(lang, 'guide_question_hint'),
-          ).copyWith(counterText: ''),
+        _buildSectionTitle(
+          AppStrings.t(lang, 'guide_question_label'),
+          excludeSemantics: true,
+        ),
+        Semantics(
+          label: AppStrings.t(lang, 'guide_question_label'),
+          hint: AppStrings.t(lang, 'guide_question_hint'),
+          child: TextField(
+            controller: _preguntaController,
+            maxLines: 3,
+            maxLength: 300,
+            style: TextStyle(fontSize: 14, color: cs.onSurface),
+            decoration: AegisThemes.inputDecoration(
+              context,
+              isHighContrast: hc,
+              hintText: AppStrings.t(lang, 'guide_question_hint'),
+            ).copyWith(counterText: ''),
+          ),
         ),
         const SizedBox(height: 10),
 
         // Botón Preguntar por voz (STT >= 48dp)
-        Semantics(
-          button: true,
-          label: _isListening
-              ? AppStrings.t(lang, 'btn_voice_stop')
-              : AppStrings.t(lang, 'guide_btn_voice'),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(
-              minWidth: double.infinity,
-              minHeight: 48,
-            ),
-            child: OutlinedButton.icon(
-              onPressed: _alternarDictadoPorVoz,
-              icon: ExcludeSemantics(
-                child: Icon(
-                  _isListening
-                      ? Icons.stop_circle_outlined
-                      : Icons.mic_none_rounded,
-                  size: 20,
-                  color: _isListening ? cs.error : cs.primary,
-                ),
-              ),
-              label: Text(
+        ConstrainedBox(
+          constraints: const BoxConstraints(
+            minWidth: double.infinity,
+            minHeight: 48,
+          ),
+          child: OutlinedButton.icon(
+            onPressed: _alternarDictadoPorVoz,
+            icon: ExcludeSemantics(
+              child: Icon(
                 _isListening
-                    ? AppStrings.t(lang, 'btn_voice_stop')
-                    : AppStrings.t(lang, 'guide_btn_voice'),
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: _isListening ? cs.error : cs.onSurface,
-                ),
+                    ? Icons.stop_circle_outlined
+                    : Icons.mic_none_rounded,
+                size: 20,
+                color: _isListening ? cs.error : cs.primary,
               ),
-              style: OutlinedButton.styleFrom(
-                minimumSize: const Size(double.infinity, 48),
-                side: BorderSide(
-                  color: _isListening ? cs.error : cs.outline,
-                  width: hc || _isListening ? 2.0 : 1.2,
-                ),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            ),
+            label: Text(
+              _isListening
+                  ? AppStrings.t(lang, 'btn_voice_stop')
+                  : AppStrings.t(lang, 'guide_btn_voice'),
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: _isListening ? cs.error : cs.onSurface,
               ),
+            ),
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size(double.infinity, 48),
+              side: BorderSide(
+                color: _isListening ? cs.error : cs.outline,
+                width: hc || _isListening ? 2.0 : 1.2,
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+              ),
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
             ),
           ),
         ),
@@ -670,28 +694,30 @@ class _GuiaAsistenteScreenState extends State<GuiaAsistenteScreen> {
     final explicacion = data['explicacion_clara']?.toString() ?? '';
     final pasos = data['pasos'] as List<dynamic>? ?? const [];
     final recurso = data['recurso_canalizacion']?.toString() ?? '';
-    final fuente = data['fuente']?.toString() ?? '';
+    final fuenteLabel = AppStrings.guideSourceLabel(
+      lang,
+      data['fuente']?.toString() ?? '',
+    );
 
-    return Semantics(
-      liveRegion: true,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // Tarjeta 1: Explicación clara
-          Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: cs.surfaceContainerHighest,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: cs.outline, width: hc ? 2 : 1),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Tarjeta 1: Explicación clara
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: cs.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: cs.outline, width: hc ? 2 : 1),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Text(
                       AppStrings.t(lang, 'guide_card_explanation'),
                       style: TextStyle(
                         fontSize: 13,
@@ -699,19 +725,22 @@ class _GuiaAsistenteScreenState extends State<GuiaAsistenteScreen> {
                         color: cs.primary,
                       ),
                     ),
-                    if (fuente.isNotEmpty)
-                      Text(
-                        fuente,
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: cs.onSurfaceVariant,
-                        ),
+                  ),
+                  if (fuenteLabel.isNotEmpty)
+                    Text(
+                      fuenteLabel,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: cs.onSurfaceVariant,
                       ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Text(
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Semantics(
+                liveRegion: true,
+                child: Text(
                   explicacion,
                   style: TextStyle(
                     fontSize: 15,
@@ -719,9 +748,10 @@ class _GuiaAsistenteScreenState extends State<GuiaAsistenteScreen> {
                     color: cs.onSurface,
                   ),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
+        ),
           const SizedBox(height: 12),
 
           // Tarjeta 2: Lista numerada de pasos
@@ -911,7 +941,6 @@ class _GuiaAsistenteScreenState extends State<GuiaAsistenteScreen> {
             ],
           ),
         ],
-      ),
     );
   }
 }

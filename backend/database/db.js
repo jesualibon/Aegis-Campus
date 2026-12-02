@@ -15,7 +15,9 @@ const sslConfig = isProduction || connectionString.includes('sslmode=require')
 
 const pool = new Pool({
     connectionString,
-    ssl: sslConfig
+    ssl: sslConfig,
+    connectionTimeoutMillis: 10000,
+    idleTimeoutMillis: 30000
 });
 
 pool.on('error', (err) => {

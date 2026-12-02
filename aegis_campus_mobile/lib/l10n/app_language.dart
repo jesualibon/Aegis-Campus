@@ -36,7 +36,7 @@ class AppStrings {
       'report_subtitle':
           'Envía una alerta directa al centro de monitoreo del campus.',
       'field_zone': 'Ubicación en el campus',
-      'field_zone_hint': 'Seleccionar área en el campus...',
+      'field_zone_hint': 'Seleccionar área...',
       'field_type': 'Tipo de incidente',
       'field_type_hint': 'Seleccionar tipo...',
       'field_priority': 'Prioridad',
@@ -89,6 +89,32 @@ class AppStrings {
       'confirm_play_tts': 'Reproducir voz alta',
       'confirm_stop_tts': 'Detener lectura',
       'confirm_understood': 'Entendido',
+      'close_tooltip': 'Cerrar',
+      'lang_select_hint': 'Toca dos veces para continuar en {lang}',
+      'guide_source_local': 'Guía local',
+      'guide_source_ai': 'Gemini IA',
+      'alerts_close_tooltip': 'Cerrar ventana',
+      'alerts_email_label': 'Correo electrónico',
+      'alerts_email_hint': 'ejemplo@uvmnet.edu',
+      'alerts_email_invalid': 'Ingrese un correo electrónico válido.',
+      'alerts_subscribe_success': 'Suscripción activada con éxito.',
+      'alerts_subscribe_error': 'Error al suscribir',
+      'alerts_error_timeout': 'Tiempo de espera agotado. Intenta de nuevo.',
+      'alerts_error_network': 'Sin conexión con el servidor. Verifica tu red.',
+      'alerts_error_generic': 'No se pudo completar la suscripción.',
+      'confirm_polling_not_found':
+          'Se muestran instrucciones preliminares (folio en sincronización).',
+      'confirm_polling_rate_limit':
+          'Servicio ocupado; se muestran instrucciones preliminares.',
+      'confirm_polling_server_error':
+          'No se pudo consultar la guía IA; se muestran instrucciones preliminares.',
+      'confirm_polling_fallback':
+          'La guía IA tardó más de lo esperado; se muestran instrucciones preliminares.',
+      'web_apk_title': 'App Android disponible',
+      'web_apk_subtitle':
+          'Descarga el instalador APK para acceso rápido y dictado nativo.',
+      'web_apk_btn': 'Descargar APK',
+      'web_apk_copied': 'Enlace de descarga copiado',
     },
     'en': {
       'lang_screen_title': 'Choose your language',
@@ -157,6 +183,32 @@ class AppStrings {
       'confirm_play_tts': 'Play aloud',
       'confirm_stop_tts': 'Stop reading',
       'confirm_understood': 'Understood',
+      'close_tooltip': 'Close',
+      'lang_select_hint': 'Double tap to continue in {lang}',
+      'guide_source_local': 'Local guide',
+      'guide_source_ai': 'Gemini AI',
+      'alerts_close_tooltip': 'Close window',
+      'alerts_email_label': 'Email address',
+      'alerts_email_hint': 'example@uvmnet.edu',
+      'alerts_email_invalid': 'Please enter a valid email address.',
+      'alerts_subscribe_success': 'Subscription activated successfully.',
+      'alerts_subscribe_error': 'Subscription error',
+      'alerts_error_timeout': 'Request timed out. Please try again.',
+      'alerts_error_network': 'Unable to reach server. Check your connection.',
+      'alerts_error_generic': 'Could not complete subscription.',
+      'confirm_polling_not_found':
+          'Showing preliminary instructions (folio syncing).',
+      'confirm_polling_rate_limit':
+          'Service busy; showing preliminary instructions.',
+      'confirm_polling_server_error':
+          'AI guide unavailable; showing preliminary instructions.',
+      'confirm_polling_fallback':
+          'AI guide took longer than expected; showing preliminary instructions.',
+      'web_apk_title': 'Android App available',
+      'web_apk_subtitle':
+          'Download the APK installer for quick access and native voice.',
+      'web_apk_btn': 'Download APK',
+      'web_apk_copied': 'Download link copied',
     },
     'yua': {
       'lang_screen_title': "Yéey a t'aan",
@@ -225,6 +277,31 @@ class AppStrings {
       'confirm_play_tts': "U'uy yéetel t'aan",
       'confirm_stop_tts': "Je'els xook",
       'confirm_understood': "Na'ata'an",
+      'close_tooltip': "K'al",
+      'lang_select_hint': "Péets' ka'atéen utia'al a máan ich {lang}",
+      'guide_source_local': 'Áantaj local',
+      'guide_source_ai': 'Gemini IA',
+      'alerts_close_tooltip': "K'al",
+      'alerts_email_label': 'Correo electrónico',
+      'alerts_email_hint': 'ejemplo@uvmnet.edu',
+      'alerts_email_invalid': "Ts'íibt jump'éel correo ma'alob.",
+      'alerts_subscribe_success': "Ts'o'ok u ts'íibta'al a correo.",
+      'alerts_subscribe_error': "Talamil ti' ts'íib",
+      'alerts_error_timeout': "Xáanchaj u núukik. Ka'a beetik.",
+      'alerts_error_network': "Mina'an conexión yéetel servidor.",
+      'alerts_error_generic': "Ma' páajchaj u ts'íibta'ali'.",
+      'confirm_polling_not_found':
+          "Táan u ye'esik u tsolil áantaj (folio táan u kaxta'al).",
+      'confirm_polling_rate_limit':
+          "Servicio ya'ab u meyaj; táan u ye'esik áantaj.",
+      'confirm_polling_server_error':
+          "Ma' páajchaj u kaxta'al áantaj IA; táan u ye'esik áantaj.",
+      'confirm_polling_fallback':
+          "Áantaj IA xáanchaj; táan u ye'esik u tsolil áantaj.",
+      'web_apk_title': "Yaan App utia'al Android",
+      'web_apk_subtitle': "Éems le APK utia'al u séeb meyaj.",
+      'web_apk_btn': 'Éems APK',
+      'web_apk_copied': 'Enlace copiado',
     },
   };
 
@@ -270,6 +347,25 @@ class AppStrings {
     return _zonasLabels[langCode]?[canonicalZone] ?? canonicalZone;
   }
 
+  /// Mapea el metadato técnico `fuente` del backend a una etiqueta amigable
+  /// localizada, ocultando identificadores crudos desconocidos.
+  static String guideSourceLabel(String langCode, String rawSource) {
+    final normalized = rawSource.trim().toLowerCase();
+    if (normalized.isEmpty) return '';
+    if (normalized.contains('gemini')) {
+      return t(langCode, 'guide_source_ai');
+    }
+    if (normalized.contains('heuristica') ||
+        normalized.contains('local') ||
+        normalized.contains('base_sin_incidentes')) {
+      return t(langCode, 'guide_source_local');
+    }
+    if (normalized.contains('_')) {
+      return '';
+    }
+    return rawSource.trim();
+  }
+
   static List<String> quickExamples(String langCode) {
     if (langCode == 'en') {
       return const [
@@ -299,7 +395,10 @@ String normalizarFoneticaMaya(String texto) {
   return texto
       .replaceAll('X', 'Sh')
       .replaceAll('x', 'sh')
-      .replaceAll(RegExp(r"([aeiouáéíóúAEIOUÁÉÍÓÚ])['’ʼ]([aeiouáéíóúAEIOUÁÉÍÓÚ])"), r'$1 $2')
+      .replaceAllMapped(
+        RegExp(r"([aeiouáéíóúAEIOUÁÉÍÓÚ])['’ʼ]([aeiouáéíóúAEIOUÁÉÍÓÚ])"),
+        (m) => '${m[1]} ${m[2]}',
+      )
       .replaceAll(RegExp(r"['’ʼ]"), '');
 }
 
@@ -371,7 +470,7 @@ Future<void> showLanguagePickerModal(
                   ),
                   IconButton(
                     onPressed: () => Navigator.of(sheetContext).pop(),
-                    tooltip: 'Cerrar',
+                    tooltip: AppStrings.t(currentLang, 'close_tooltip'),
                     constraints: const BoxConstraints(
                       minWidth: 48,
                       minHeight: 48,
@@ -389,63 +488,68 @@ Future<void> showLanguagePickerModal(
 
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 10),
-                  child: Semantics(
-                    button: true,
-                    selected: selected,
-                    label: '$title, $subtitle',
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(minHeight: 56),
-                      child: OutlinedButton(
-                        onPressed: () {
-                          languageNotifier.value = code;
-                          Navigator.of(sheetContext).pop();
-                        },
-                        style: OutlinedButton.styleFrom(
-                          minimumSize: const Size(double.infinity, 56),
-                          backgroundColor: selected
-                              ? cs.primary
-                              : cs.surfaceContainerHighest,
-                          foregroundColor:
-                              selected ? cs.onPrimary : cs.onSurface,
-                          side: BorderSide(
-                            color: selected ? cs.secondary : cs.outline,
-                            width: isHighContrast || selected ? 2.0 : 1.0,
-                          ),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 12,
-                          ),
-                        ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  title,
-                                  style: const TextStyle(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                                Text(
-                                  subtitle,
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: selected
-                                        ? cs.onPrimary.withValues(alpha: 0.9)
-                                        : cs.onSurfaceVariant,
-                                  ),
-                                ),
-                              ],
+                  child: MergeSemantics(
+                    child: Semantics(
+                      selected: selected,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 56),
+                        child: OutlinedButton(
+                          onPressed: () {
+                            languageNotifier.value = code;
+                            Navigator.of(sheetContext).pop();
+                          },
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(double.infinity, 56),
+                            backgroundColor: selected
+                                ? cs.primary
+                                : cs.surfaceContainerHighest,
+                            foregroundColor:
+                                selected ? cs.onPrimary : cs.onSurface,
+                            side: BorderSide(
+                              color: selected ? cs.secondary : cs.outline,
+                              width: isHighContrast || selected ? 2.0 : 1.0,
                             ),
-                            if (selected)
-                              Icon(Icons.check_circle, color: cs.onPrimary),
-                          ],
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 12,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    title,
+                                    style: const TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  Text(
+                                    subtitle,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: selected
+                                          ? cs.onPrimary.withValues(alpha: 0.9)
+                                          : cs.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              if (selected)
+                                ExcludeSemantics(
+                                  child: Icon(
+                                    Icons.check_circle,
+                                    color: cs.onPrimary,
+                                  ),
+                                ),
+                            ],
+                          ),
                         ),
                       ),
                     ),

@@ -32,6 +32,7 @@ class LanguageSelectionScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final hc = _esAltoContraste(context);
+    final currentLang = languageNotifier.value;
 
     return Scaffold(
       body: SafeArea(
@@ -83,22 +84,25 @@ class LanguageSelectionScreen extends StatelessWidget {
                             ],
                           ),
                         ),
-                        Semantics(
-                          button: true,
-                          toggled: hc,
-                          label: 'Modo de alto contraste',
-                          child: IconButton(
-                            onPressed: () {
-                              HapticFeedback.selectionClick();
-                              highContrastNotifier.value =
-                                  !highContrastNotifier.value;
-                            },
-                            tooltip: 'Alto contraste',
-                            constraints: const BoxConstraints(
-                              minWidth: 48,
-                              minHeight: 48,
+                        MergeSemantics(
+                          child: Semantics(
+                            toggled: hc,
+                            child: IconButton(
+                              onPressed: () {
+                                HapticFeedback.selectionClick();
+                                highContrastNotifier.value =
+                                    !highContrastNotifier.value;
+                              },
+                              tooltip: AppStrings.t(
+                                currentLang,
+                                'high_contrast_tooltip',
+                              ),
+                              constraints: const BoxConstraints(
+                                minWidth: 48,
+                                minHeight: 48,
+                              ),
+                              icon: Icon(Icons.contrast, color: cs.primary),
                             ),
-                            icon: Icon(Icons.contrast, color: cs.primary),
                           ),
                         ),
                       ],
@@ -165,70 +169,71 @@ class LanguageSelectionScreen extends StatelessWidget {
 
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 12),
-                        child: Semantics(
-                          button: true,
-                          label: '$title, $subtitle',
-                          hint: 'Toca dos veces para continuar en $title',
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(minHeight: 60),
-                            child: FilledButton(
-                              onPressed: () =>
-                                  _seleccionarIdioma(context, code),
-                              style: FilledButton.styleFrom(
-                                minimumSize: const Size(double.infinity, 60),
-                                backgroundColor: hc
-                                    ? AegisThemes.hcSurface
-                                    : cs.surfaceContainerHighest,
-                                foregroundColor: cs.onSurface,
-                                side: BorderSide(
-                                  color: hc ? AegisThemes.hcAccent : cs.outline,
-                                  width: hc ? 2.5 : 1.2,
-                                ),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 18,
-                                  vertical: 12,
-                                ),
-                                elevation: 0,
-                              ),
-                              child: Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        title,
-                                        style: TextStyle(
-                                          fontSize: 16,
-                                          fontWeight: FontWeight.w700,
-                                          color: cs.onSurface,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        subtitle,
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w500,
-                                          color: cs.onSurfaceVariant,
-                                        ),
-                                      ),
-                                    ],
+                        child: MergeSemantics(
+                          child: Semantics(
+                            hint: AppStrings.t(currentLang, 'lang_select_hint')
+                                .replaceAll('{lang}', title),
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(minHeight: 60),
+                              child: FilledButton(
+                                onPressed: () =>
+                                    _seleccionarIdioma(context, code),
+                                style: FilledButton.styleFrom(
+                                  minimumSize: const Size(double.infinity, 60),
+                                  backgroundColor: hc
+                                      ? AegisThemes.hcSurface
+                                      : cs.surfaceContainerHighest,
+                                  foregroundColor: cs.onSurface,
+                                  side: BorderSide(
+                                    color: hc ? AegisThemes.hcAccent : cs.outline,
+                                    width: hc ? 2.5 : 1.2,
                                   ),
-                                  ExcludeSemantics(
-                                    child: Icon(
-                                      Icons.arrow_forward_rounded,
-                                      color: hc
-                                          ? AegisThemes.hcAccent
-                                          : cs.primary,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 18,
+                                    vertical: 12,
+                                  ),
+                                  elevation: 0,
+                                ),
+                                child: Row(
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          title,
+                                          style: TextStyle(
+                                            fontSize: 16,
+                                            fontWeight: FontWeight.w700,
+                                            color: cs.onSurface,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          subtitle,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w500,
+                                            color: cs.onSurfaceVariant,
+                                          ),
+                                        ),
+                                      ],
                                     ),
-                                  ),
-                                ],
+                                    ExcludeSemantics(
+                                      child: Icon(
+                                        Icons.arrow_forward_rounded,
+                                        color: hc
+                                            ? AegisThemes.hcAccent
+                                            : cs.primary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
                           ),

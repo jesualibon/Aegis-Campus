@@ -7,6 +7,7 @@ const cors = require('cors');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const path = require('path');
+const fs = require('fs');
 const cookieParser = require('cookie-parser');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcrypt');
@@ -27,7 +28,22 @@ if (missingEnvVars.length > 0) {
 }
 
 const JWT_SECRET = process.env.JWT_SECRET;
-const allowedOrigin = process.env.ALLOWED_ORIGIN || "*";
+const rawAllowedOrigin = (process.env.ALLOWED_ORIGIN || '*').trim() || '*';
+const isWildcardOrigin = rawAllowedOrigin === '*';
+const parsedOrigins = rawAllowedOrigin.split(',').map((o) => o.trim()).filter(Boolean);
+const allowedOrigin = isWildcardOrigin
+    ? '*'
+    : (parsedOrigins.length === 1 ? parsedOrigins[0] : parsedOrigins);
+const corsCredentials = !isWildcardOrigin;
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+function isValidEmail(value) {
+    return typeof value === 'string' && EMAIL_REGEX.test(value.trim());
+}
+
+const flutterWebDir = path.join(__dirname, '../aegis_campus_mobile/build/web');
+const legacyFrontendDir = path.join(__dirname, '../frontend');
+const hasFlutterWeb = fs.existsSync(flutterWebDir) && fs.existsSync(path.join(flutterWebDir, 'index.html'));
 
 const app = express();
 app.set('trust proxy', 1); // Proxy en la nube (Render, Nginx) para IP real en rate limiters
@@ -35,7 +51,7 @@ const server = http.createServer(app);
 const io = new Server(server, {
     cors: {
         origin: allowedOrigin,
-        credentials: true,
+        credentials: corsCredentials,
         methods: ["GET", "POST"]
     }
 });
@@ -48,6 +64,8 @@ app.use(helmet({
             scriptSrc: [
                 "'self'",
                 "'unsafe-inline'",
+                "'wasm-unsafe-eval'",
+                "https://www.gstatic.com",
                 "https://cdn.tailwindcss.com",
                 "https://unpkg.com"
             ],
@@ -76,13 +94,13 @@ app.use(helmet({
                 "https:"
             ],
             manifestSrc: ["'self'"],
-            workerSrc: ["'self'"]
+            workerSrc: ["'self'", "blob:"]
         }
     },
     crossOriginEmbedderPolicy: false
 }));
 
-app.use(cors({ origin: allowedOrigin, credentials: true }));
+app.use(cors({ origin: allowedOrigin, credentials: corsCredentials }));
 app.use(cookieParser());
 app.use(express.json({ limit: '10kb' })); // Limita tamaño del payload para evitar sobrecarga
 app.use(express.text({ type: ['text/xml', 'application/xml', 'text/plain'], limit: '50kb' })); // Soporte XML para SOAP
@@ -94,23 +112,28 @@ const GOOGLE_SCRIPT_URL = process.env.GOOGLE_SCRIPT_URL || '';
 const smtpUser = process.env.SMTP_USER || process.env.EMAIL_USER;
 const smtpPass = (process.env.SMTP_PASS || process.env.EMAIL_PASS || '').replace(/\s+/g, ''); // Remueve espacios si la app password los incluye
 
-const transporterConfig = (process.env.SMTP_HOST && process.env.SMTP_HOST !== 'smtp.gmail.com')
-    ? {
-        host: process.env.SMTP_HOST,
-        port: parseInt(process.env.SMTP_PORT, 10) || 587,
-        secure: process.env.SMTP_SECURE === 'true',
-        auth: {
-            user: smtpUser,
-            pass: smtpPass
+const transporterConfig = {
+    ...((process.env.SMTP_HOST && process.env.SMTP_HOST !== 'smtp.gmail.com')
+        ? {
+            host: process.env.SMTP_HOST,
+            port: parseInt(process.env.SMTP_PORT, 10) || 587,
+            secure: process.env.SMTP_SECURE === 'true',
+            auth: {
+                user: smtpUser,
+                pass: smtpPass
+            }
         }
-    }
-    : {
-        service: 'gmail',
-        auth: {
-            user: smtpUser,
-            pass: smtpPass
-        }
-    };
+        : {
+            service: 'gmail',
+            auth: {
+                user: smtpUser,
+                pass: smtpPass
+            }
+        }),
+    connectionTimeout: 8000,
+    greetingTimeout: 8000,
+    socketTimeout: 10000
+};
 
 const transporter = nodemailer.createTransport(transporterConfig);
 const mailTransporter = transporter;
@@ -312,13 +335,19 @@ app.get('/healthz', (req, res) => {
 // Ruta de respaldo para favicon para evitar 404
 app.get('/favicon.ico', (req, res) => res.status(204).end());
 
-// 1. Ruta raíz: Vista móvil pública para reportar emergencias (100% PÚBLICA)
+// 1. Ruta raíz: Flutter Web si existe, o vista móvil pública heredada (100% PÚBLICA)
 app.get('/', (req, res) => {
-    res.sendFile(path.resolve(__dirname, '../frontend/reportar.html'));
+    if (hasFlutterWeb) {
+        return res.sendFile(path.join(flutterWebDir, 'index.html'));
+    }
+    return res.sendFile(path.resolve(__dirname, '../frontend/reportar.html'));
 });
 
 // 2. Ruta de inicio de sesión táctica (Login)
 app.get('/login', (req, res) => {
+    if (hasFlutterWeb) {
+        return res.sendFile(path.join(flutterWebDir, 'index.html'));
+    }
     const token = req.cookies && req.cookies.token;
     if (token) {
         try {
@@ -328,12 +357,15 @@ app.get('/login', (req, res) => {
             res.clearCookie('token');
         }
     }
-    res.sendFile(path.resolve(__dirname, '../frontend/login.html'));
+    return res.sendFile(path.resolve(__dirname, '../frontend/login.html'));
 });
 
 // 3. Ruta Centro de Mando: Vista del monitor táctico en tiempo real (Protegida con verificarToken)
 app.get('/centro-mando', verificarToken, (req, res) => {
-    res.sendFile(path.resolve(__dirname, '../frontend/dashboard.html'));
+    if (hasFlutterWeb) {
+        return res.sendFile(path.join(flutterWebDir, 'index.html'));
+    }
+    return res.sendFile(path.resolve(__dirname, '../frontend/dashboard.html'));
 });
 
 // Endpoint de autenticación táctica (Login)
@@ -472,7 +504,7 @@ app.post('/api/v1/admin/operadores', verificarToken, requerirSuperAdmin, async (
     try {
         let { email, password, rol } = req.body || {};
 
-        if (!email || typeof email !== 'string' || !email.includes('@')) {
+        if (!isValidEmail(email)) {
             return res.status(400).json({ error: "Debe proporcionar un correo institucional válido." });
         }
 
@@ -561,19 +593,24 @@ app.get(['/downloads/aegis-campus.apk', '/descargas/aegis-campus.apk'], (req, re
 });
 
 // Servicio de archivos estáticos (JS, CSS, imágenes) deshabilitando index automático para priorizar las rutas
-app.use(express.static(path.join(__dirname, '../frontend'), {
+const staticOptions = {
     index: false,
     setHeaders: (res, filePath) => {
         if (filePath.endsWith('.apk')) {
             res.setHeader('Content-Type', 'application/vnd.android.package-archive');
-        } else if (filePath.endsWith('sw.js')) {
+        } else if (filePath.endsWith('sw.js') || filePath.endsWith('flutter_service_worker.js')) {
             res.setHeader('Cache-Control', 'no-cache');
         } else if (filePath.endsWith('manifest.json')) {
             res.setHeader('Cache-Control', 'no-cache');
             res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
         }
     }
-}));
+};
+
+if (hasFlutterWeb) {
+    app.use(express.static(flutterWebDir, staticOptions));
+}
+app.use(express.static(legacyFrontendDir, staticOptions));
 
 // Rate Limiter para reportes de emergencia
 const reportLimiter = rateLimit({
@@ -582,6 +619,15 @@ const reportLimiter = rateLimit({
     standardHeaders: true,
     legacyHeaders: false,
     message: { error: "Demasiados reportes enviados desde esta IP. Por favor espere un momento." }
+});
+
+// Rate Limiter independiente para polling de instrucciones IA (evita agotar reportLimiter)
+const instruccionesLimiter = rateLimit({
+    windowMs: 3 * 60 * 1000, // 3 minutos
+    max: 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: "Demasiadas consultas de instrucciones desde esta IP. Por favor espere un momento." }
 });
 
 // Rate Limiter dedicado para analítica predictiva IA (protección de cuota Gemini)
@@ -739,7 +785,7 @@ app.post('/api/v1/incidentes', reportLimiter, async (req, res) => {
 
         // Sanitización de correo electrónico y preferencia de alertas
         let correoSanitizado = sanitizeString(correo || email || '', 255).toLowerCase();
-        if (!correoSanitizado || !correoSanitizado.includes('@')) {
+        if (!isValidEmail(correoSanitizado)) {
             correoSanitizado = null;
         }
 
@@ -990,7 +1036,7 @@ app.get('/api/v1/incidentes/activos', verificarToken, async (req, res) => {
 });
 
 // Ruta REST Pública (Zero-PII): Consultar instrucciones de seguridad generadas por IA para lectura TTS/reportante
-app.get('/api/v1/incidentes/:id/instrucciones', reportLimiter, async (req, res) => {
+app.get('/api/v1/incidentes/:id/instrucciones', instruccionesLimiter, async (req, res) => {
     try {
         const id = sanitizeString(req.params.id || '', 100);
         if (!id) {
@@ -1121,7 +1167,7 @@ app.post(['/api/v1/suscriptores', '/api/v1/comunidad/suscribir'], subscriberLimi
         const rawEmail = req.body ? (req.body.email || req.body.correo || '') : '';
         const email = rawEmail.toString().trim().toLowerCase();
 
-        if (!email || !email.includes('@')) {
+        if (!isValidEmail(email)) {
             return res.status(400).json({ ok: false, error: "Por favor proporciona un correo electrónico válido." });
         }
 
@@ -1226,10 +1272,13 @@ app.post('/soap/ExpedienteMedicoService', async (req, res) => {
     }
 });
 
-// Manejador 404 explícito al final de todas las rutas y estáticos
+// Manejador 404 / fallback SPA explícito al final de todas las rutas y estáticos
 app.use((req, res) => {
-    if (req.path.startsWith('/api/')) {
+    if (req.path.startsWith('/api/') || req.path.startsWith('/soap/')) {
         return res.status(404).json({ error: "Recurso API no encontrado." });
+    }
+    if (hasFlutterWeb && req.method === 'GET') {
+        return res.sendFile(path.join(flutterWebDir, 'index.html'));
     }
     return res.status(404).sendFile(path.resolve(__dirname, '../frontend/reportar.html'));
 });

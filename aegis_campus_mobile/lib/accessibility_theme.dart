@@ -5,7 +5,7 @@ class AegisThemes {
   static const Color uvmRed = Color(0xFFC8102E);
   static const Color standardBg = Color(0xFFF0F4F9);
   static const Color standardText = Color(0xFF1F1F1F);
-  static const Color standardMuted = Color(0xFF64748B);
+  static const Color standardMuted = Color(0xFF475569);
   static const Color standardOutline = Color(0xFFE2E8F0);
 
   // Paleta WCAG 2.1 AAA (Ratio >= 7:1)
@@ -145,7 +145,7 @@ class AegisThemes {
       hintText: hintText,
       hintStyle: TextStyle(
         fontSize: 13,
-        color: isHighContrast ? hcSecondaryText : const Color(0xFF64748B),
+        color: isHighContrast ? hcSecondaryText : standardMuted,
       ),
       contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
       border: OutlineInputBorder(

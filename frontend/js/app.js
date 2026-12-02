@@ -70,6 +70,43 @@ const Toast = {
     }
 };
 
+const FETCH_TIMEOUT_MS = 45000;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/**
+ * Ejecuta fetch con AbortController y timeout (45s por defecto),
+ * limpiando el timer en finally y entregando un mensaje amigable en AbortError.
+ */
+async function fetchConTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        return await fetch(url, { ...options, signal: controller.signal });
+    } catch (err) {
+        if (err && err.name === 'AbortError') {
+            throw new Error('La solicitud tardó demasiado (tiempo de espera agotado). Por favor intenta de nuevo.');
+        }
+        throw err;
+    } finally {
+        clearTimeout(timeoutId);
+    }
+}
+
+/**
+ * Parsea la respuesta JSON de forma segura sin lanzar SyntaxError
+ * ante respuestas HTML (502/503/504) o texto plano (429).
+ */
+async function parsearJsonSeguro(res) {
+    return await res.json().catch(() => ({}));
+}
+
+/**
+ * Valida formato estándar de correo electrónico.
+ */
+function esEmailValido(email) {
+    return typeof email === 'string' && EMAIL_REGEX.test(email.trim());
+}
+
 // Catálogo de Zonas del Campus y coordenadas estimadas sobre el mapa ortogonal (Orientación Horizontal 791x489)
 // Puntos calibrados al centroide geométrico exacto de cada edificio y área
 const ZONAS_CAMPUS = {
@@ -315,16 +352,16 @@ document.addEventListener('DOMContentLoaded', () => {
 
             try {
                 mostrarEstadoForm('Enviando reporte de emergencia...', 'text-[#1a73e8]');
-                const response = await fetch('/api/v1/incidentes', {
+                const response = await fetchConTimeout('/api/v1/incidentes', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(payload)
                 });
 
-                const data = await response.json();
+                const data = await parsearJsonSeguro(response);
 
                 if (!response.ok) {
-                    throw new Error(data.error || 'Error al enviar reporte');
+                    throw new Error(data.error || `Error al enviar reporte (${response.status})`);
                 }
 
                 mostrarEstadoForm('¡Reporte enviado con éxito!', 'text-[#137333]');
@@ -388,19 +425,22 @@ document.addEventListener('DOMContentLoaded', () => {
             e.preventDefault();
             const inputEmail = document.getElementById('email-suscripcion');
             const email = inputEmail ? inputEmail.value.trim() : '';
-            if (!email) return;
+            if (!esEmailValido(email)) {
+                Toast.show('Por favor ingresa un correo electrónico válido.', 'warning');
+                return;
+            }
 
             const btnSuscribir = document.getElementById('btn-suscribir');
             if (btnSuscribir) btnSuscribir.disabled = true;
 
             try {
-                const res = await fetch('/api/v1/comunidad/suscribir', {
+                const res = await fetchConTimeout('/api/v1/comunidad/suscribir', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ email })
                 });
-                const data = await res.json();
-                if (!res.ok) throw new Error(data.error || 'Error al procesar la suscripción.');
+                const data = await parsearJsonSeguro(res);
+                if (!res.ok) throw new Error(data.error || `Error al procesar la suscripción (${res.status}).`);
                 Toast.show(data.mensaje || '¡Te has suscrito exitosamente a la Red de Ayuda Comunitaria!', 'success');
                 if (inputEmail) inputEmail.value = '';
             } catch(err) {
@@ -492,18 +532,21 @@ document.addEventListener('DOMContentLoaded', () => {
             formModalSuscripcion.addEventListener('submit', async (e) => {
                 e.preventDefault();
                 const email = inputSuscripcionEmail ? inputSuscripcionEmail.value.trim() : '';
-                if (!email) return;
+                if (!esEmailValido(email)) {
+                    Toast.show('Por favor ingresa un correo electrónico válido.', 'warning');
+                    return;
+                }
 
                 if (btnActivarAvisos) btnActivarAvisos.disabled = true;
 
                 try {
-                    const res = await fetch('/api/v1/suscriptores', {
+                    const res = await fetchConTimeout('/api/v1/suscriptores', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ email })
                     });
-                    const data = await res.json();
-                    if (!res.ok) throw new Error(data.error || 'Error al procesar la suscripción.');
+                    const data = await parsearJsonSeguro(res);
+                    if (!res.ok) throw new Error(data.error || `Error al procesar la suscripción (${res.status}).`);
                     Toast.show(data.mensaje || 'Suscripción activada con éxito.', 'success');
                     if (inputSuscripcionEmail) inputSuscripcionEmail.value = '';
                     cerrarModalSuscripcion();
@@ -940,13 +983,13 @@ document.addEventListener('DOMContentLoaded', () => {
             if (btnAtender) {
                 btnAtender.addEventListener('click', async () => {
                     try {
-                        const res = await fetch(`/api/v1/incidentes/${incidente.id}`, {
+                        const res = await fetchConTimeout(`/api/v1/incidentes/${incidente.id}`, {
                             method: 'PATCH',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ estado: 'EN ATENCIÓN' })
                         });
-                        const data = await res.json();
-                        if (!res.ok) throw new Error(data.error || 'Error al actualizar estado');
+                        const data = await parsearJsonSeguro(res);
+                        if (!res.ok) throw new Error(data.error || `Error al actualizar estado (${res.status})`);
                         // Actualización silenciosa e idempotente del DOM local
                         card.classList.remove('bg-white');
                         card.classList.add('bg-amber-50/30', 'ring-1', 'ring-amber-200');
@@ -964,13 +1007,13 @@ document.addEventListener('DOMContentLoaded', () => {
             if (btnResolver) {
                 btnResolver.addEventListener('click', async () => {
                     try {
-                        const res = await fetch(`/api/v1/incidentes/${incidente.id}`, {
+                        const res = await fetchConTimeout(`/api/v1/incidentes/${incidente.id}`, {
                             method: 'PATCH',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ estado: 'RESUELTO' })
                         });
-                        const data = await res.json();
-                        if (!res.ok) throw new Error(data.error || 'Error al resolver incidente');
+                        const data = await parsearJsonSeguro(res);
+                        if (!res.ok) throw new Error(data.error || `Error al resolver incidente (${res.status})`);
                         // Actualización silenciosa e idempotente del DOM y mapa
                         if (card && !card.classList.contains('opacity-0')) {
                             card.classList.add('opacity-0', 'scale-95', 'transition-all');
@@ -1004,8 +1047,14 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         // Carga inicial de incidentes activos
-        fetch('/api/v1/incidentes/activos')
-            .then(res => res.json())
+        fetchConTimeout('/api/v1/incidentes/activos')
+            .then(async res => {
+                const data = await parsearJsonSeguro(res);
+                if (!res.ok) {
+                    throw new Error(data.error || `Error al obtener incidentes (${res.status})`);
+                }
+                return data;
+            })
             .then(data => {
                 if (Array.isArray(data) && data.length > 0) {
                     data.slice().reverse().forEach(incidente => renderizarIncidente(incidente, false));
@@ -1014,7 +1063,7 @@ document.addEventListener('DOMContentLoaded', () => {
             })
             .catch(err => {
                 console.error('Error al sincronizar incidentes iniciales:', err);
-                Toast.show('No se pudieron obtener incidentes previos', 'warning');
+                Toast.show(err.message || 'No se pudieron obtener incidentes previos', 'warning');
             });
 
         // Escucha de eventos Socket.io en tiempo real
@@ -1197,8 +1246,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
 
                 try {
-                    const res = await fetch('/api/v1/ia/diagnostico', { credentials: 'same-origin' });
-                    const data = await res.json().catch(() => ({}));
+                    const res = await fetchConTimeout('/api/v1/ia/diagnostico', { credentials: 'same-origin' });
+                    const data = await parsearJsonSeguro(res);
                     if (!res.ok) {
                         throw new Error(data.error || `Error al consultar diagnóstico IA (${res.status})`);
                     }
@@ -1287,13 +1336,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
 
                 try {
-                    const res = await fetch('/api/v1/expo/reset', {
+                    const res = await fetchConTimeout('/api/v1/expo/reset', {
                         method: 'POST',
                         headers: {
                             'Content-Type': 'application/json'
                         }
                     });
-                    const data = await res.json();
+                    const data = await parsearJsonSeguro(res);
                     if (!res.ok) {
                         Toast.show(data.error || 'No autorizado para reiniciar el tablero', 'error');
                         if (data.redirect) {
@@ -1303,7 +1352,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                     Toast.show(data.mensaje || 'Tablero reiniciado con éxito', 'success');
                 } catch (err) {
-                    Toast.show('Error al solicitar reinicio de tablero', 'error');
+                    Toast.show(err.message || 'Error al solicitar reinicio de tablero', 'error');
                 }
             });
         }
@@ -1313,7 +1362,9 @@ document.addEventListener('DOMContentLoaded', () => {
         if (btnLogout) {
             btnLogout.addEventListener('click', async () => {
                 try {
-                    await fetch('/api/v1/auth/logout', { method: 'POST' });
+                    await fetchConTimeout('/api/v1/auth/logout', { method: 'POST' });
+                } catch (err) {
+                    console.warn('[AUTH] Error al cerrar sesión:', err);
                 } finally {
                     window.location.href = '/login';
                 }
@@ -1423,9 +1474,9 @@ document.addEventListener('DOMContentLoaded', () => {
         // Función para verificar identidad activa y habilitar controles de SUPERADMIN
         async function verificarIdentidad() {
             try {
-                const res = await fetch('/api/v1/auth/me');
+                const res = await fetchConTimeout('/api/v1/auth/me');
                 if (!res.ok) return;
-                const user = await res.json();
+                const user = await parsearJsonSeguro(res);
                 if (user) {
                     if (userEmailDisplay) userEmailDisplay.textContent = user.email || 'Operador activo';
                     if (userEmailDisplayMovil) userEmailDisplayMovil.textContent = user.email || 'Operador activo';
@@ -1491,12 +1542,12 @@ document.addEventListener('DOMContentLoaded', () => {
             `;
 
             try {
-                const res = await fetch('/api/v1/admin/operadores');
+                const res = await fetchConTimeout('/api/v1/admin/operadores');
                 if (!res.ok) {
-                    const errData = await res.json().catch(() => ({}));
-                    throw new Error(errData.error || 'No autorizado para consultar operadores.');
+                    const errData = await parsearJsonSeguro(res);
+                    throw new Error(errData.error || `No autorizado para consultar operadores (${res.status}).`);
                 }
-                const operadores = await res.json();
+                const operadores = await parsearJsonSeguro(res);
 
                 if (!Array.isArray(operadores) || operadores.length === 0) {
                     listaOperadoresAdmin.innerHTML = `
@@ -1541,12 +1592,12 @@ document.addEventListener('DOMContentLoaded', () => {
                         }
 
                         try {
-                            const patchRes = await fetch(`/api/v1/admin/operadores/${opId}`, {
+                            const patchRes = await fetchConTimeout(`/api/v1/admin/operadores/${opId}`, {
                                 method: 'PATCH'
                             });
-                            const patchData = await patchRes.json();
+                            const patchData = await parsearJsonSeguro(patchRes);
                             if (!patchRes.ok) {
-                                throw new Error(patchData.error || 'Error al desactivar operador.');
+                                throw new Error(patchData.error || `Error al desactivar operador (${patchRes.status}).`);
                             }
                             Toast.show(`Operador ${opEmail} desactivado.`, 'warning');
                             cargarOperadores();
@@ -1591,14 +1642,14 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (submitBtn) submitBtn.disabled = true;
 
                 try {
-                    const res = await fetch('/api/v1/admin/operadores', {
+                    const res = await fetchConTimeout('/api/v1/admin/operadores', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify(payload)
                     });
-                    const data = await res.json();
+                    const data = await parsearJsonSeguro(res);
                     if (!res.ok) {
-                        throw new Error(data.error || 'Error al registrar nuevo operador.');
+                        throw new Error(data.error || `Error al registrar nuevo operador (${res.status}).`);
                     }
 
                     Toast.show(`Operador ${data.operador?.email || payload.email} creado con éxito.`, 'success');
@@ -1675,7 +1726,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (submitBtn) submitBtn.disabled = true;
 
                 try {
-                    const res = await fetch('/api/v1/auth/password', {
+                    const res = await fetchConTimeout('/api/v1/auth/password', {
                         method: 'PATCH',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
@@ -1684,9 +1735,9 @@ document.addEventListener('DOMContentLoaded', () => {
                         })
                     });
 
-                    const data = await res.json();
+                    const data = await parsearJsonSeguro(res);
                     if (!res.ok) {
-                        throw new Error(data.error || 'Error al actualizar la contraseña.');
+                        throw new Error(data.error || `Error al actualizar la contraseña (${res.status}).`);
                     }
 
                     Toast.show(data.mensaje || 'Contraseña actualizada con éxito.', 'success');
