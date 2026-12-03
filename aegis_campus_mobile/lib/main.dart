@@ -95,12 +95,11 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
   final _formKey = GlobalKey<FormState>();
   final _zonaFieldKey = GlobalKey<FormFieldState<String>>();
   final _tipoFieldKey = GlobalKey<FormFieldState<String>>();
-  final _relatoLibreController = TextEditingController();
   final _descripcionController = TextEditingController();
   final _telefonoController = TextEditingController();
   final ImagePicker _imagePicker = ImagePicker();
 
-  String? _listeningTarget;
+  bool _isListening = false;
   String _textoBasePrevio = '';
 
   int _tabIndex = 0;
@@ -110,27 +109,41 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
   String _severidadSeleccionada = 'MEDIA';
   bool _esAnonimo = false;
   bool _isLoading = false;
+  bool _detallesExpandidos = false;
+  String? _inputErrorText;
 
-  // Estado de foto opcional y autocompletado inteligente
+  // Banderas de edición manual para evitar sobrescribir ajustes del usuario
+  bool _categoriaEditadaManualmente = false;
+  bool _zonaEditadaManualmente = false;
+  bool _severidadEditadaManualmente = false;
+  bool _modalidadEditadaManualmente = false;
+
+  // Estado de foto opcional y autocompletado automático silencioso
   Uint8List? _imagenBytes;
   String? _imagenMimeType;
   String? _imagenNombre;
+  int _imagenVersion = 0;
+
+  Timer? _debounceAutoIA;
+  int _autoRequestSeq = 0;
+  String? _ultimoFirmaAnalizada;
+  String? _firmaBorradorIA;
+  String? _firmaEnCurso;
+  Future<void>? _autoCompleteInFlight;
+
   bool _isAutocompleting = false;
   bool _tieneResultadoIA = false;
-  String? _tituloIA;
+  String? _categoriaIA;
   String? _areaSugerida;
   int? _nivelUrgenciaIA;
   String? _instruccionesIA;
+  String? _descripcionLimpiaIA;
   List<String> _camposFaltantes = const [];
   String? _fuenteIA;
   String? _altTextImagen;
-  String? _justificacionModalidad;
   bool _esBarreraAccesibilidadIA = false;
   bool _piiSanitizada = false;
   bool _anonimatoForzado = false;
-  String? _errorAutocompletar;
-
-  bool get _isListening => _listeningTarget != null;
 
   static const String _zonaPorConfirmar = 'Por confirmar';
 
@@ -168,8 +181,8 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
 
   @override
   void dispose() {
+    _debounceAutoIA?.cancel();
     VoiceService.instance.dispose();
-    _relatoLibreController.dispose();
     _descripcionController.dispose();
     _telefonoController.dispose();
     super.dispose();
@@ -182,14 +195,13 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
 
   void _toggleHighContrast() {
     final nuevoEstado = !widget.highContrastNotifier.value;
+    final lang = widget.languageNotifier.value;
     widget.highContrastNotifier.value = nuevoEstado;
     HapticFeedback.selectionClick();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          nuevoEstado
-              ? 'Modo de alto contraste activado.'
-              : 'Modo de alto contraste desactivado.',
+          AppStrings.t(lang, nuevoEstado ? 'hc_enabled' : 'hc_disabled'),
         ),
         behavior: SnackBarBehavior.floating,
         duration: const Duration(seconds: 2),
@@ -306,6 +318,40 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
     return 'ALTA';
   }
 
+  int _resolverUrgenciaFinal() {
+    if (!_severidadEditadaManualmente && _nivelUrgenciaIA != null) {
+      return _nivelUrgenciaIA!;
+    }
+    if (_severidadSeleccionada == 'BAJA') return 2;
+    if (_severidadSeleccionada == 'ALTA') return 5;
+    return 3;
+  }
+
+  String _firmaActualAutoIA() {
+    final lang = widget.languageNotifier.value;
+    final texto = _descripcionController.text.trim();
+    return '$lang|$_imagenVersion|$texto';
+  }
+
+  void _limpiarEstadoIA({bool limpiarAltText = false}) {
+    _ultimoFirmaAnalizada = null;
+    _firmaBorradorIA = null;
+    _tieneResultadoIA = false;
+    _categoriaIA = null;
+    _areaSugerida = null;
+    _nivelUrgenciaIA = null;
+    _instruccionesIA = null;
+    _descripcionLimpiaIA = null;
+    _camposFaltantes = const [];
+    _fuenteIA = null;
+    _esBarreraAccesibilidadIA = false;
+    _piiSanitizada = false;
+    _anonimatoForzado = false;
+    if (limpiarAltText) {
+      _altTextImagen = null;
+    }
+  }
+
   String _inferirMimeType(XFile xFile) {
     final declared = xFile.mimeType?.toLowerCase().trim() ?? '';
     if (declared == 'image/png' ||
@@ -317,6 +363,35 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
     if (name.endsWith('.png')) return 'image/png';
     if (name.endsWith('.webp')) return 'image/webp';
     return 'image/jpeg';
+  }
+
+  void _onDescripcionChanged(String value) {
+    _debounceAutoIA?.cancel();
+    final trimmed = value.trim();
+    if (_inputErrorText != null && (trimmed.isNotEmpty || _imagenBytes != null)) {
+      setState(() {
+        _inputErrorText = null;
+      });
+    }
+
+    if (trimmed.isEmpty && _imagenBytes == null) {
+      if (_tieneResultadoIA || _isAutocompleting) {
+        _autoRequestSeq++;
+        setState(() {
+          _isAutocompleting = false;
+          _firmaEnCurso = null;
+          _limpiarEstadoIA(limpiarAltText: true);
+        });
+      }
+      return;
+    }
+
+    if (trimmed.length >= 15 || (_imagenBytes != null && trimmed.isNotEmpty)) {
+      _debounceAutoIA = Timer(const Duration(milliseconds: 1200), () {
+        if (!mounted) return;
+        unawaited(_dispararAutocompletarSilencioso());
+      });
+    }
   }
 
   Future<void> _seleccionarFoto() async {
@@ -333,13 +408,16 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
       if (!mounted) return;
 
       HapticFeedback.selectionClick();
+      _debounceAutoIA?.cancel();
       setState(() {
         _imagenBytes = bytes;
         _imagenMimeType = _inferirMimeType(xFile);
         _imagenNombre = xFile.name;
+        _imagenVersion++;
         _altTextImagen = null;
-        _errorAutocompletar = null;
+        _inputErrorText = null;
       });
+      unawaited(_dispararAutocompletarSilencioso());
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -354,17 +432,33 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
 
   void _quitarFoto() {
     HapticFeedback.selectionClick();
+    _debounceAutoIA?.cancel();
+    final textoVacio = _descripcionController.text.trim().isEmpty;
     setState(() {
       _imagenBytes = null;
       _imagenMimeType = null;
       _imagenNombre = null;
+      _imagenVersion++;
       _altTextImagen = null;
+      if (textoVacio) {
+        _autoRequestSeq++;
+        _isAutocompleting = false;
+        _firmaEnCurso = null;
+        _limpiarEstadoIA(limpiarAltText: true);
+      }
     });
+    if (!textoVacio && _descripcionController.text.trim().length >= 15) {
+      unawaited(_dispararAutocompletarSilencioso());
+    }
   }
 
   /// Pre-selección asistida no intrusiva si el usuario aún no eligió tipo de incidente.
   void _sugerirTipoDesdeDictado(String texto) {
-    if (_tipoSeleccionado != null || texto.trim().isEmpty) return;
+    if (_categoriaEditadaManualmente ||
+        _tipoSeleccionado != null ||
+        texto.trim().isEmpty) {
+      return;
+    }
 
     final norm = _normalizarTexto(texto);
     String? sugerido;
@@ -428,32 +522,25 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
     }
   }
 
-  Future<void> _alternarDictadoPorVoz({required String target}) async {
-    final controller =
-        target == 'relato' ? _relatoLibreController : _descripcionController;
-    final maxLen = target == 'relato' ? 500 : 500;
-
-    if (_listeningTarget == target) {
-      await VoiceService.instance.detenerDictado();
-      if (!mounted) return;
-      setState(() {
-        _listeningTarget = null;
-      });
-      if (target == 'descripcion') {
-        _sugerirTipoDesdeDictado(_descripcionController.text);
-      }
-      return;
-    }
+  Future<void> _alternarDictadoPorVoz() async {
+    const maxLen = 500;
 
     if (_isListening) {
       await VoiceService.instance.detenerDictado();
       if (!mounted) return;
       setState(() {
-        _listeningTarget = null;
+        _isListening = false;
       });
+      _sugerirTipoDesdeDictado(_descripcionController.text);
+      if (_descripcionController.text.trim().isNotEmpty ||
+          _imagenBytes != null) {
+        _debounceAutoIA?.cancel();
+        unawaited(_dispararAutocompletarSilencioso());
+      }
+      return;
     }
 
-    _textoBasePrevio = controller.text.trim();
+    _textoBasePrevio = _descripcionController.text.trim();
     HapticFeedback.mediumImpact();
 
     await VoiceService.instance.iniciarDictado(
@@ -468,27 +555,36 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
             ? combinado.substring(0, maxLen)
             : combinado;
 
-        controller.value = TextEditingValue(
+        _descripcionController.value = TextEditingValue(
           text: truncado,
           selection: TextSelection.collapsed(offset: truncado.length),
         );
-        if (target == 'descripcion') {
-          _sugerirTipoDesdeDictado(truncado);
+        if (_inputErrorText != null && truncado.trim().isNotEmpty) {
+          setState(() {
+            _inputErrorText = null;
+          });
         }
+        _sugerirTipoDesdeDictado(truncado);
       },
       onListeningChanged: (listening) {
         if (!mounted) return;
+        final wasListening = _isListening;
         setState(() {
-          _listeningTarget = listening ? target : null;
+          _isListening = listening;
         });
-        if (!listening && target == 'descripcion') {
+        if (!listening && wasListening) {
           _sugerirTipoDesdeDictado(_descripcionController.text);
+          if (_descripcionController.text.trim().isNotEmpty ||
+              _imagenBytes != null) {
+            _debounceAutoIA?.cancel();
+            unawaited(_dispararAutocompletarSilencioso());
+          }
         }
       },
       onError: (errorMsg) {
         if (!mounted) return;
         setState(() {
-          _listeningTarget = null;
+          _isListening = false;
         });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -500,38 +596,37 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
     );
   }
 
-  Future<void> _autocompletarConIA() async {
-    VoiceService.instance.desbloquearAudioWeb();
+  Future<bool> _dispararAutocompletarSilencioso({
+    Duration timeout = const Duration(seconds: 30),
+  }) async {
+    final texto = _descripcionController.text.trim();
+    if (texto.isEmpty && _imagenBytes == null) return false;
 
-    final lang = widget.languageNotifier.value;
-    final textoRelato = _relatoLibreController.text.trim();
-
-    if (textoRelato.isEmpty && _imagenBytes == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(AppStrings.t(lang, 'ai_assist_empty_input')),
-          backgroundColor: Theme.of(context).colorScheme.error,
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-      return;
+    final firma = _firmaActualAutoIA();
+    if (firma == _ultimoFirmaAnalizada && _tieneResultadoIA) {
+      return true;
+    }
+    if (_isAutocompleting &&
+        firma == _firmaEnCurso &&
+        _autoCompleteInFlight != null) {
+      await _autoCompleteInFlight;
+      return _firmaBorradorIA == firma;
     }
 
-    if (_isListening) {
-      await VoiceService.instance.detenerDictado();
-      if (!mounted) return;
+    final seq = ++_autoRequestSeq;
+    _firmaEnCurso = firma;
+    final completer = Completer<void>();
+    _autoCompleteInFlight = completer.future;
+
+    if (mounted) {
       setState(() {
-        _listeningTarget = null;
+        _isAutocompleting = true;
       });
     }
 
-    setState(() {
-      _isAutocompleting = true;
-      _errorAutocompletar = null;
-    });
-
+    final lang = widget.languageNotifier.value;
     final body = <String, dynamic>{
-      'texto': textoRelato,
+      'texto': texto,
       'idioma': lang,
       'rol': _rolSeleccionado,
       if (_imagenBytes != null) 'imagenBase64': base64Encode(_imagenBytes!),
@@ -539,6 +634,7 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
         'imagenMimeType': _imagenMimeType ?? 'image/jpeg',
     };
 
+    var ok = false;
     try {
       final response = await http
           .post(
@@ -546,9 +642,9 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
             headers: {'Content-Type': 'application/json'},
             body: jsonEncode(body),
           )
-          .timeout(const Duration(seconds: 60));
+          .timeout(timeout);
 
-      if (!mounted) return;
+      if (!mounted || seq != _autoRequestSeq) return false;
 
       if (response.statusCode >= 200 && response.statusCode < 300) {
         final data = jsonDecode(response.body) as Map<String, dynamic>;
@@ -567,11 +663,10 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
                 const [])
             .map((item) => item.toString().trim())
             .where((item) => item.isNotEmpty)
+            .take(2)
             .toList();
         final fuente = data['fuente']?.toString().trim() ?? '';
         final altText = data['alt_text_imagen']?.toString().trim() ?? '';
-        final justificacion =
-            data['justificacion_modalidad']?.toString().trim() ?? '';
         final modalidadRec =
             data['modalidad_recomendada']?.toString().trim().toLowerCase() ??
                 '';
@@ -581,74 +676,64 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
         final activarAnonimo =
             modalidadRec == 'anonimo' || anonimatoForzado;
 
-        if (descripcionLimpia.isNotEmpty) {
-          final descTruncada = descripcionLimpia.length > 500
-              ? descripcionLimpia.substring(0, 500)
-              : descripcionLimpia;
-          _descripcionController.text = descTruncada;
-        }
-        if (activarAnonimo) {
+        if (!_modalidadEditadaManualmente && activarAnonimo) {
           _telefonoController.clear();
         }
 
         setState(() {
-          if (categoria != null) {
+          if (!_categoriaEditadaManualmente && categoria != null) {
             _tipoSeleccionado = categoria;
           }
-          if (zona != null) {
+          if (!_zonaEditadaManualmente && zona != null) {
             _zonaSeleccionada = zona;
           }
-          _severidadSeleccionada = severidad;
-          _esAnonimo = activarAnonimo;
+          if (!_severidadEditadaManualmente) {
+            _severidadSeleccionada = severidad;
+          }
+          if (!_modalidadEditadaManualmente) {
+            _esAnonimo = activarAnonimo;
+          }
 
           _tieneResultadoIA = true;
-          _tituloIA = data['titulo']?.toString().trim();
+          _ultimoFirmaAnalizada = firma;
+          _firmaBorradorIA = firma;
+          _categoriaIA = categoria;
           _areaSugerida = areaResponsable.isEmpty ? null : areaResponsable;
           _nivelUrgenciaIA = nivelUrgencia;
           _instruccionesIA = instrucciones.isEmpty ? null : instrucciones;
+          _descripcionLimpiaIA =
+              descripcionLimpia.isEmpty ? null : descripcionLimpia;
           _camposFaltantes = camposFaltantes;
           _fuenteIA = fuente.isEmpty ? null : fuente;
           _altTextImagen = altText.isEmpty ? null : altText;
-          _justificacionModalidad =
-              justificacion.isEmpty ? null : justificacion;
           _esBarreraAccesibilidadIA = esBarrera;
           _piiSanitizada = piiSanitizada;
           _anonimatoForzado = anonimatoForzado;
-          _errorAutocompletar = null;
         });
 
-        if (zona != null) {
+        if (!_zonaEditadaManualmente && zona != null) {
           _zonaFieldKey.currentState?.didChange(zona);
         }
-        if (categoria != null) {
+        if (!_categoriaEditadaManualmente && categoria != null) {
           _tipoFieldKey.currentState?.didChange(categoria);
         }
-
-        HapticFeedback.mediumImpact();
-      } else {
-        String errorMsg = AppStrings.t(lang, 'ai_assist_error');
-        try {
-          final errJson = jsonDecode(response.body);
-          if (errJson is Map && errJson['error'] != null) {
-            errorMsg = errJson['error'].toString();
-          }
-        } catch (_) {}
-        setState(() {
-          _errorAutocompletar = errorMsg;
-        });
+        ok = true;
       }
     } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _errorAutocompletar = AppStrings.t(lang, 'ai_assist_error');
-      });
+      // Silencioso: no interrumpir al usuario mientras redacta su reporte
     } finally {
-      if (mounted) {
+      if (!completer.isCompleted) {
+        completer.complete();
+      }
+      if (mounted && seq == _autoRequestSeq) {
         setState(() {
           _isAutocompleting = false;
+          _firmaEnCurso = null;
         });
       }
     }
+
+    return ok;
   }
 
   void _mostrarModalSuscripcion() {
@@ -675,6 +760,14 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
   Future<void> _mostrarModalConfirmacionGuia({
     required String incidenteId,
     required String instruccionesPreliminares,
+    required bool analisisListo,
+    String? areaResponsable,
+    int? nivelUrgenciaInicial,
+    String? categoriaInicial,
+    bool esBarreraInicial = false,
+    bool piiSanitizada = false,
+    bool esAnonimo = false,
+    List<String> camposFaltantes = const [],
   }) async {
     if (!mounted) return;
 
@@ -699,6 +792,14 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
           instruccionesPreliminares: instruccionesPreliminares,
           isHighContrast: isHighContrast,
           lang: widget.languageNotifier.value,
+          analisisListo: analisisListo,
+          areaResponsable: areaResponsable,
+          nivelUrgenciaInicial: nivelUrgenciaInicial,
+          categoriaInicial: categoriaInicial,
+          esBarreraInicial: esBarreraInicial,
+          piiSanitizada: piiSanitizada,
+          esAnonimo: esAnonimo,
+          camposFaltantes: camposFaltantes,
         );
       },
     );
@@ -707,15 +808,28 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
   Future<void> _enviarReporte() async {
     VoiceService.instance.desbloquearAudioWeb();
 
-    if (!_formKey.currentState!.validate()) {
+    final lang = widget.languageNotifier.value;
+    final textoUsuario = _descripcionController.text.trim();
+
+    if (textoUsuario.isEmpty && _imagenBytes == null) {
+      setState(() {
+        _inputErrorText = AppStrings.t(lang, 'report_empty_error');
+      });
       return;
+    }
+
+    _debounceAutoIA?.cancel();
+    if (_inputErrorText != null) {
+      setState(() {
+        _inputErrorText = null;
+      });
     }
 
     if (_isListening) {
       await VoiceService.instance.detenerDictado();
       if (!mounted) return;
       setState(() {
-        _listeningTarget = null;
+        _isListening = false;
       });
     }
 
@@ -723,36 +837,100 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
       _isLoading = true;
     });
 
-    final telefonoInput = _esAnonimo ? '' : _telefonoController.text.trim();
-    final modalidad = _esAnonimo ? 'anonimo' : 'con_seguimiento';
-    final payload = <String, dynamic>{
-      'nombre_reportante': 'Anónimo',
-      'telefono': telefonoInput.isEmpty ? 'Anónimo' : telefonoInput,
-      'tipo_emergencia': _tipoSeleccionado,
-      'severidad': _severidadSeleccionada,
-      'zona_id': _zonaSeleccionada,
-      'descripcion': _descripcionController.text.trim(),
-      'idioma': widget.languageNotifier.value,
-      'nivel_lectura': 'sencillo',
-      'rol': _rolSeleccionado,
-      'modalidad': modalidad,
-      if (_areaSugerida != null && _areaSugerida!.isNotEmpty)
-        'area_responsable': _areaSugerida,
-      if (_esBarreraAccesibilidadIA || _tipoSeleccionado == 'accesibilidad')
-        'es_barrera_accesibilidad': true,
-      if (_altTextImagen != null && _altTextImagen!.isNotEmpty)
-        'alt_text_imagen': _altTextImagen,
-      'coordenadas': {
-        'lat': 21.0475,
-        'lng': -89.6322,
-      },
-      // Aliases de compatibilidad directa
-      'zona': _zonaSeleccionada,
-      'prioridad': _severidadSeleccionada,
-      'detalles': _descripcionController.text.trim(),
-    };
-
     try {
+      if (_isAutocompleting && _autoCompleteInFlight != null) {
+        await _autoCompleteInFlight!.timeout(
+          const Duration(seconds: 12),
+          onTimeout: () {},
+        );
+      }
+      if (!mounted) return;
+
+      final firmaActual = _firmaActualAutoIA();
+      if (_firmaBorradorIA != firmaActual &&
+          (_tipoSeleccionado == null || _zonaSeleccionada == null)) {
+        await _dispararAutocompletarSilencioso(
+          timeout: const Duration(seconds: 12),
+        );
+        if (!mounted) return;
+      }
+
+      final categoriaFinal = _tipoSeleccionado ?? 'otro';
+      final zonaFinal = _zonaSeleccionada ?? _zonaPorConfirmar;
+      final urgenciaFinal = _resolverUrgenciaFinal();
+      final telefonoInput = _esAnonimo ? '' : _telefonoController.text.trim();
+      final modalidad = _esAnonimo ? 'anonimo' : 'con_seguimiento';
+
+      final borradorCoincide =
+          _tieneResultadoIA &&
+          _firmaBorradorIA == _firmaActualAutoIA() &&
+          (_categoriaIA == null || categoriaFinal == _categoriaIA);
+      final areaFinal =
+          (!_categoriaEditadaManualmente &&
+                  _areaSugerida != null &&
+                  _areaSugerida!.isNotEmpty)
+              ? _areaSugerida
+              : null;
+      final camposFaltantesFinal =
+          (_zonaEditadaManualmente && zonaFinal != _zonaPorConfirmar)
+              ? const <String>[]
+              : _camposFaltantes;
+
+      final descripcionEnvio = textoUsuario.isNotEmpty
+          ? ((_piiSanitizada &&
+                  borradorCoincide &&
+                  (_descripcionLimpiaIA?.isNotEmpty ?? false))
+              ? _descripcionLimpiaIA!
+              : textoUsuario)
+          : (_descripcionLimpiaIA ??
+              _altTextImagen ??
+              'Reporte con fotografía adjunta.');
+
+      final borradorPayload = borradorCoincide
+          ? <String, dynamic>{
+              'categoria': categoriaFinal,
+              'edificio_zona': zonaFinal,
+              'nivel_urgencia': urgenciaFinal,
+              'area_responsable': ?areaFinal,
+              if (_instruccionesIA != null && _instruccionesIA!.isNotEmpty)
+                'instrucciones_inmediatas': _instruccionesIA,
+              'campos_faltantes': camposFaltantesFinal,
+              'pii_sanitizada': _piiSanitizada,
+              'anonimato_forzado': _anonimatoForzado,
+              'es_barrera_accesibilidad':
+                  _esBarreraAccesibilidadIA || categoriaFinal == 'accesibilidad',
+              if (_fuenteIA != null && _fuenteIA!.isNotEmpty)
+                'fuente': _fuenteIA,
+            }
+          : null;
+
+      final payload = <String, dynamic>{
+        'nombre_reportante': 'Anónimo',
+        'telefono': telefonoInput.isEmpty ? 'Anónimo' : telefonoInput,
+        'tipo_emergencia': categoriaFinal,
+        'severidad': _severidadSeleccionada,
+        'zona_id': zonaFinal,
+        'descripcion': descripcionEnvio,
+        'idioma': lang,
+        'nivel_lectura': 'sencillo',
+        'rol': _rolSeleccionado,
+        'modalidad': modalidad,
+        'area_responsable': ?areaFinal,
+        if (_esBarreraAccesibilidadIA || categoriaFinal == 'accesibilidad')
+          'es_barrera_accesibilidad': true,
+        if (_altTextImagen != null && _altTextImagen!.isNotEmpty)
+          'alt_text_imagen': _altTextImagen,
+        'borrador_ia': ?borradorPayload,
+        'coordenadas': {
+          'lat': 21.0475,
+          'lng': -89.6322,
+        },
+        // Aliases de compatibilidad directa
+        'zona': zonaFinal,
+        'prioridad': _severidadSeleccionada,
+        'detalles': descripcionEnvio,
+      };
+
       final response = await http
           .post(
             Uri.parse('$kBaseUrl/api/v1/incidentes'),
@@ -765,14 +943,45 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
 
       if (response.statusCode >= 200 && response.statusCode < 300) {
         final data = jsonDecode(response.body) as Map<String, dynamic>;
-        final incidenteId =
-            (data['incidente'] as Map<String, dynamic>?)?['id']?.toString() ??
-                'Registrado';
-        final instruccionesPreliminares =
-            data['instrucciones_preliminares']?.toString() ??
-                'Mantenga la calma en una zona segura. El centro de monitoreo fue notificado y personal del campus va en camino.';
+        final incidenteMap = data['incidente'] as Map<String, dynamic>?;
+        final incidenteId = incidenteMap?['id']?.toString() ?? 'Registrado';
+        final analisisIa = data['analisis_ia'] as Map<String, dynamic>?;
+        final analisisListo = data['analisis_listo'] == true ||
+            (analisisIa != null &&
+                (analisisIa['instrucciones_usuario']?.toString().trim().isNotEmpty ??
+                    false));
 
-        _relatoLibreController.clear();
+        final instruccionesModal =
+            analisisIa?['instrucciones_usuario']?.toString().trim() ??
+                data['instrucciones_preliminares']?.toString().trim() ??
+                _instruccionesIA ??
+                'Mantenga la calma en una zona segura. El centro de monitoreo fue notificado.';
+
+        final areaModal =
+            analisisIa?['area_responsable']?.toString().trim() ??
+                incidenteMap?['area_responsable']?.toString().trim() ??
+                areaFinal;
+        final urgenciaModal =
+            (analisisIa?['nivel_urgencia'] as num?)?.toInt() ?? urgenciaFinal;
+        final categoriaModal =
+            analisisIa?['categoria_sugerida']?.toString().trim() ??
+                categoriaFinal;
+        final esBarreraModal = analisisIa?['es_barrera_accesibilidad'] == true ||
+            _esBarreraAccesibilidadIA ||
+            categoriaModal == 'accesibilidad';
+        final piiModal =
+            analisisIa?['pii_sanitizada'] == true || _piiSanitizada;
+        final esAnonimoModal =
+            incidenteMap?['modalidad']?.toString() == 'anonimo' || _esAnonimo;
+        final camposFaltantesModal = (analisisIa?['campos_faltantes']
+                    as List<dynamic>?)
+                ?.map((e) => e.toString().trim())
+                .where((e) => e.isNotEmpty)
+                .take(2)
+                .toList() ??
+            camposFaltantesFinal;
+
+        _autoRequestSeq++;
         _descripcionController.clear();
         _telefonoController.clear();
         setState(() {
@@ -780,22 +989,19 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
           _tipoSeleccionado = null;
           _severidadSeleccionada = 'MEDIA';
           _esAnonimo = false;
+          _detallesExpandidos = false;
+          _inputErrorText = null;
+          _categoriaEditadaManualmente = false;
+          _zonaEditadaManualmente = false;
+          _severidadEditadaManualmente = false;
+          _modalidadEditadaManualmente = false;
           _imagenBytes = null;
           _imagenMimeType = null;
           _imagenNombre = null;
-          _tieneResultadoIA = false;
-          _tituloIA = null;
-          _areaSugerida = null;
-          _nivelUrgenciaIA = null;
-          _instruccionesIA = null;
-          _camposFaltantes = const [];
-          _fuenteIA = null;
-          _altTextImagen = null;
-          _justificacionModalidad = null;
-          _esBarreraAccesibilidadIA = false;
-          _piiSanitizada = false;
-          _anonimatoForzado = false;
-          _errorAutocompletar = null;
+          _imagenVersion++;
+          _isAutocompleting = false;
+          _firmaEnCurso = null;
+          _limpiarEstadoIA(limpiarAltText: true);
         });
         _zonaFieldKey.currentState?.didChange(null);
         _tipoFieldKey.currentState?.didChange(null);
@@ -807,7 +1013,15 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
 
         await _mostrarModalConfirmacionGuia(
           incidenteId: incidenteId,
-          instruccionesPreliminares: instruccionesPreliminares,
+          instruccionesPreliminares: instruccionesModal,
+          analisisListo: analisisListo,
+          areaResponsable: areaModal,
+          nivelUrgenciaInicial: urgenciaModal,
+          categoriaInicial: categoriaModal,
+          esBarreraInicial: esBarreraModal,
+          piiSanitizada: piiModal,
+          esAnonimo: esAnonimoModal,
+          camposFaltantes: camposFaltantesModal,
         );
       } else {
         String errorMsg = 'Error al enviar reporte (${response.statusCode})';
@@ -951,6 +1165,7 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
                     HapticFeedback.selectionClick();
                     setState(() {
                       _severidadSeleccionada = val;
+                      _severidadEditadaManualmente = true;
                     });
                   },
                   child: ConstrainedBox(
@@ -1176,6 +1391,7 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
                     HapticFeedback.selectionClick();
                     setState(() {
                       _esAnonimo = anonimo;
+                      _modalidadEditadaManualmente = true;
                       if (_esAnonimo) {
                         _telefonoController.clear();
                       }
@@ -1259,58 +1475,244 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
     );
   }
 
-  Widget _buildSmartAssistNotice({
-    required BuildContext context,
-    required bool isHighContrast,
-    required IconData icon,
-    required Color accentColor,
-    required String text,
-    String? detail,
-  }) {
+  Widget _buildDescripcionPrincipal(
+    BuildContext context,
+    bool isHighContrast,
+    String lang,
+  ) {
     final cs = Theme.of(context).colorScheme;
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: isHighContrast
-            ? AegisThemes.hcSurface
-            : accentColor.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(
-          color: isHighContrast ? AegisThemes.hcFocus : accentColor,
-          width: isHighContrast ? 2.0 : 1.0,
+    final hasError = _inputErrorText != null && _inputErrorText!.isNotEmpty;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _buildFieldLabel(
+          context,
+          AppStrings.t(lang, 'report_describe_label'),
+          lang: lang,
+          isRequired: true,
         ),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          ExcludeSemantics(
-            child: Icon(
-              icon,
-              size: 18,
-              color: isHighContrast ? AegisThemes.hcFocus : accentColor,
+        Container(
+          decoration: BoxDecoration(
+            color: isHighContrast ? AegisThemes.hcSurface : cs.surface,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: hasError
+                  ? cs.error
+                  : (isHighContrast ? cs.outline : cs.outlineVariant),
+              width: (isHighContrast || hasError) ? 2.0 : 1.2,
             ),
           ),
-          const SizedBox(width: 8),
-          Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Semantics(
+                label: AppStrings.t(lang, 'report_describe_label'),
+                hint: AppStrings.t(lang, 'report_describe_hint'),
+                child: TextField(
+                  controller: _descripcionController,
+                  maxLines: 4,
+                  minLines: 3,
+                  maxLength: 500,
+                  onChanged: _onDescripcionChanged,
+                  style: TextStyle(fontSize: 14, color: cs.onSurface),
+                  decoration: InputDecoration(
+                    hintText: AppStrings.t(lang, 'report_describe_hint'),
+                    hintStyle: TextStyle(
+                      fontSize: 13,
+                      color: isHighContrast
+                          ? AegisThemes.hcSecondaryText
+                          : AegisThemes.standardMuted,
+                    ),
+                    border: InputBorder.none,
+                    contentPadding: const EdgeInsets.fromLTRB(14, 12, 14, 4),
+                    counterText: '',
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(10, 0, 6, 4),
+                child: Row(
+                  children: [
+                    if (_isAutocompleting)
+                      Expanded(
+                        child: Semantics(
+                          liveRegion: true,
+                          child: Row(
+                            children: [
+                              SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: cs.primary,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Flexible(
+                                child: Text(
+                                  AppStrings.t(lang, 'report_analyzing'),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: cs.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      )
+                    else if (_isListening)
+                      Expanded(
+                        child: Semantics(
+                          liveRegion: true,
+                          child: Row(
+                            children: [
+                              ExcludeSemantics(
+                                child: Icon(
+                                  Icons.graphic_eq_rounded,
+                                  size: 16,
+                                  color: cs.error,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  AppStrings.t(lang, 'btn_voice_stop'),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: cs.error,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      )
+                    else
+                      const Spacer(),
+                    IconButton(
+                      onPressed: _alternarDictadoPorVoz,
+                      tooltip: _isListening
+                          ? AppStrings.t(lang, 'btn_voice_stop')
+                          : AppStrings.t(lang, 'report_mic_tooltip'),
+                      constraints: const BoxConstraints(
+                        minWidth: 48,
+                        minHeight: 48,
+                      ),
+                      icon: Icon(
+                        _isListening
+                            ? Icons.stop_circle_outlined
+                            : Icons.mic_none_rounded,
+                        color: _isListening ? cs.error : cs.primary,
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: _seleccionarFoto,
+                      tooltip: AppStrings.t(lang, 'report_photo_tooltip'),
+                      constraints: const BoxConstraints(
+                        minWidth: 48,
+                        minHeight: 48,
+                      ),
+                      icon: Icon(
+                        Icons.add_a_photo_outlined,
+                        color: _imagenBytes != null ? cs.secondary : cs.primary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (hasError) ...[
+          const SizedBox(height: 6),
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              _inputErrorText!,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: isHighContrast ? AegisThemes.hcError : cs.error,
+              ),
+            ),
+          ),
+        ],
+        if (_imagenBytes != null) ...[
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: cs.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: cs.outline,
+                width: isHighContrast ? 2.0 : 1.0,
+              ),
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  text,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: cs.onSurface,
-                  ),
+                Row(
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(6),
+                      child: Image.memory(
+                        _imagenBytes!,
+                        width: 44,
+                        height: 44,
+                        fit: BoxFit.cover,
+                        semanticLabel: (_altTextImagen?.isNotEmpty ?? false)
+                            ? _altTextImagen
+                            : AppStrings.t(lang, 'ai_assist_photo_attached'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        (_imagenNombre != null && _imagenNombre!.isNotEmpty)
+                            ? _imagenNombre!
+                            : AppStrings.t(lang, 'ai_assist_photo_attached'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: cs.onSurface,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: _quitarFoto,
+                      tooltip: AppStrings.t(lang, 'ai_assist_photo_remove'),
+                      constraints: const BoxConstraints(
+                        minWidth: 48,
+                        minHeight: 48,
+                      ),
+                      icon: Icon(
+                        Icons.close_rounded,
+                        size: 18,
+                        color: cs.error,
+                      ),
+                    ),
+                  ],
                 ),
-                if (detail != null && detail.isNotEmpty) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    detail,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: cs.onSurfaceVariant,
+                if (_altTextImagen != null && _altTextImagen!.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      '${AppStrings.t(lang, 'ai_assist_alt_text_label')}: $_altTextImagen',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: cs.onSurfaceVariant,
+                      ),
                     ),
                   ),
                 ],
@@ -1318,514 +1720,330 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
             ),
           ),
         ],
+      ],
+    );
+  }
+
+  Widget _buildCompactInfoChip(
+    BuildContext context, {
+    required bool isHighContrast,
+    required String label,
+    bool highlight = false,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    final bgColor = highlight
+        ? (isHighContrast ? AegisThemes.hcAccent : cs.primaryContainer)
+        : (isHighContrast ? AegisThemes.hcSurface : cs.surfaceContainerHighest);
+    final textColor = highlight
+        ? (isHighContrast ? Colors.black : cs.onPrimaryContainer)
+        : cs.onSurface;
+    final borderColor = highlight && !isHighContrast
+        ? cs.primary.withValues(alpha: 0.35)
+        : cs.outline;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: borderColor,
+          width: isHighContrast ? 1.8 : 1.0,
+        ),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          color: textColor,
+        ),
       ),
     );
   }
 
-  Widget _buildSmartAssistBlock(
+  Widget _buildAutoChipsWrap(
+    BuildContext context,
+    bool isHighContrast,
+    String lang,
+  ) {
+    final mostrarChips = _tieneResultadoIA ||
+        _categoriaEditadaManualmente ||
+        _zonaEditadaManualmente ||
+        _severidadEditadaManualmente ||
+        _modalidadEditadaManualmente;
+
+    if (!mostrarChips) {
+      return const SizedBox.shrink();
+    }
+
+    final areaOCategoria =
+        (!_categoriaEditadaManualmente &&
+                _areaSugerida != null &&
+                _areaSugerida!.isNotEmpty)
+            ? _areaSugerida!
+            : (_tipoSeleccionado != null
+                ? AppStrings.t(lang, 'type_${_tipoSeleccionado!}')
+                : null);
+
+    final zonaLabel = _zonaSeleccionada != null
+        ? (_zonaSeleccionada == _zonaPorConfirmar
+            ? AppStrings.t(lang, 'zone_por_confirmar')
+            : AppStrings.zoneLabel(lang, _zonaSeleccionada!))
+        : null;
+
+    final urgencia = _resolverUrgenciaFinal();
+    final modoLabel = AppStrings.t(
+      lang,
+      _esAnonimo ? 'report_anon_chip' : 'report_followup_chip',
+    );
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Semantics(
+        liveRegion: true,
+        child: Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            if (areaOCategoria != null)
+              _buildCompactInfoChip(
+                context,
+                isHighContrast: isHighContrast,
+                label: areaOCategoria,
+              ),
+            _buildCompactInfoChip(
+              context,
+              isHighContrast: isHighContrast,
+              label:
+                  '${AppStrings.t(lang, 'ai_assist_urgency_label')} $urgencia/5',
+              highlight: urgencia >= 4,
+            ),
+            if (zonaLabel != null)
+              _buildCompactInfoChip(
+                context,
+                isHighContrast: isHighContrast,
+                label: zonaLabel,
+              ),
+            _buildCompactInfoChip(
+              context,
+              isHighContrast: isHighContrast,
+              label: modoLabel,
+            ),
+            if (_piiSanitizada)
+              _buildCompactInfoChip(
+                context,
+                isHighContrast: isHighContrast,
+                label: AppStrings.t(lang, 'report_pii_chip'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAjustarDetallesSection(
     BuildContext context,
     bool isHighContrast,
     String lang,
   ) {
     final cs = Theme.of(context).colorScheme;
-    final isListeningRelato = _listeningTarget == 'relato';
-    final fuenteLabel = _fuenteIA != null
-        ? AppStrings.guideSourceLabel(lang, _fuenteIA!)
-        : '';
 
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: isHighContrast
-            ? AegisThemes.hcSurface
-            : cs.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: isHighContrast ? cs.outline : cs.primary.withValues(alpha: 0.45),
-          width: isHighContrast ? 2.0 : 1.2,
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              ExcludeSemantics(
-                child: Icon(
-                  Icons.auto_awesome_rounded,
-                  size: 18,
-                  color: cs.primary,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Semantics(
-                  header: true,
-                  child: Text(
-                    AppStrings.t(lang, 'ai_assist_title'),
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                      color: cs.onSurface,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          Text(
-            AppStrings.t(lang, 'ai_assist_subtitle'),
-            style: TextStyle(
-              fontSize: 12,
-              color: cs.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(height: 12),
-
-          Semantics(
-            label: AppStrings.t(lang, 'ai_assist_title'),
-            hint: AppStrings.t(lang, 'ai_assist_hint'),
-            child: TextField(
-              controller: _relatoLibreController,
-              maxLines: 3,
-              maxLength: 500,
-              style: TextStyle(fontSize: 14, color: cs.onSurface),
-              decoration: AegisThemes.inputDecoration(
-                context,
-                isHighContrast: isHighContrast,
-                hintText: AppStrings.t(lang, 'ai_assist_hint'),
-              ).copyWith(counterText: ''),
-            ),
-          ),
-          const SizedBox(height: 10),
-
-          // Controles de voz y foto opcional (>=48dp)
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              OutlinedButton.icon(
-                onPressed: () => _alternarDictadoPorVoz(target: 'relato'),
-                icon: ExcludeSemantics(
-                  child: Icon(
-                    isListeningRelato
-                        ? Icons.stop_circle_outlined
-                        : Icons.mic_none_rounded,
-                    size: 18,
-                    color: isListeningRelato ? cs.error : cs.primary,
-                  ),
-                ),
-                label: Text(
-                  isListeningRelato
-                      ? AppStrings.t(lang, 'btn_voice_stop')
-                      : AppStrings.t(lang, 'btn_voice_dictate'),
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: isListeningRelato ? cs.error : cs.onSurface,
-                  ),
-                ),
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(48, 48),
-                  side: BorderSide(
-                    color: isListeningRelato ? cs.error : cs.outline,
-                    width: isHighContrast || isListeningRelato ? 2.0 : 1.2,
-                  ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(8),
-                  ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Semantics(
+          button: true,
+          expanded: _detallesExpandidos,
+          label: AppStrings.t(lang, 'report_adjust_details'),
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(10),
+              onTap: () {
+                HapticFeedback.selectionClick();
+                setState(() {
+                  _detallesExpandidos = !_detallesExpandidos;
+                });
+              },
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 48),
+                child: Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 12,
                     vertical: 10,
                   ),
-                ),
-              ),
-              OutlinedButton.icon(
-                onPressed: _isAutocompleting ? null : _seleccionarFoto,
-                icon: ExcludeSemantics(
-                  child: Icon(
-                    Icons.add_a_photo_outlined,
-                    size: 18,
-                    color: cs.primary,
-                  ),
-                ),
-                label: Text(
-                  _imagenBytes != null
-                      ? AppStrings.t(lang, 'ai_assist_photo_change')
-                      : AppStrings.t(lang, 'ai_assist_photo_add'),
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: cs.onSurface,
-                  ),
-                ),
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(48, 48),
-                  side: BorderSide(
-                    color: cs.outline,
-                    width: isHighContrast ? 2.0 : 1.2,
-                  ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
-                  ),
-                ),
-              ),
-            ],
-          ),
-
-          if (_imagenBytes != null) ...[
-            const SizedBox(height: 10),
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: cs.surface,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(
-                  color: cs.outline,
-                  width: isHighContrast ? 2.0 : 1.0,
-                ),
-              ),
-              child: Row(
-                children: [
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(6),
-                    child: Image.memory(
-                      _imagenBytes!,
-                      width: 52,
-                      height: 52,
-                      fit: BoxFit.cover,
-                      semanticLabel: (_altTextImagen?.isNotEmpty ?? false)
-                          ? _altTextImagen
-                          : AppStrings.t(lang, 'ai_assist_photo_attached'),
+                  decoration: BoxDecoration(
+                    color: cs.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: cs.outline,
+                      width: isHighContrast ? 2.0 : 1.0,
                     ),
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          AppStrings.t(lang, 'ai_assist_photo_attached'),
+                  child: Row(
+                    children: [
+                      ExcludeSemantics(
+                        child: Icon(
+                          Icons.tune_rounded,
+                          size: 18,
+                          color: cs.primary,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          AppStrings.t(lang, 'report_adjust_details'),
                           style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
                             color: cs.onSurface,
                           ),
                         ),
-                        if (_imagenNombre != null && _imagenNombre!.isNotEmpty)
-                          Text(
-                            _imagenNombre!,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: cs.onSurfaceVariant,
-                            ),
-                          ),
-                      ],
-                    ),
+                      ),
+                      ExcludeSemantics(
+                        child: Icon(
+                          _detallesExpandidos
+                              ? Icons.expand_less_rounded
+                              : Icons.expand_more_rounded,
+                          size: 20,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
                   ),
-                  TextButton.icon(
-                    onPressed: _isAutocompleting ? null : _quitarFoto,
-                    icon: ExcludeSemantics(
-                      child: Icon(
-                        Icons.close_rounded,
-                        size: 16,
-                        color: cs.error,
-                      ),
-                    ),
-                    label: Text(
-                      AppStrings.t(lang, 'ai_assist_photo_remove'),
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: cs.error,
-                      ),
-                    ),
-                    style: TextButton.styleFrom(
-                      minimumSize: const Size(48, 48),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 8,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-
-          const SizedBox(height: 12),
-
-          ConstrainedBox(
-            constraints: const BoxConstraints(
-              minWidth: double.infinity,
-              minHeight: 48,
-            ),
-            child: FilledButton.icon(
-              onPressed: _isAutocompleting ? null : _autocompletarConIA,
-              icon: _isAutocompleting
-                  ? SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                        color: cs.onPrimary,
-                        strokeWidth: 2,
-                      ),
-                    )
-                  : const ExcludeSemantics(
-                      child: Icon(Icons.auto_awesome_rounded, size: 18),
-                    ),
-              label: Text(
-                _isAutocompleting
-                    ? AppStrings.t(lang, 'ai_assist_loading')
-                    : AppStrings.t(lang, 'ai_assist_btn'),
-                style: const TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w700,
                 ),
-              ),
-              style: FilledButton.styleFrom(
-                backgroundColor: cs.primary,
-                foregroundColor: cs.onPrimary,
-                disabledBackgroundColor: cs.primary.withValues(alpha: 0.55),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 12,
-                ),
-                elevation: 0,
               ),
             ),
           ),
-
-          if (_errorAutocompletar != null) ...[
-            const SizedBox(height: 10),
-            Semantics(
-              liveRegion: true,
-              child: _buildSmartAssistNotice(
-                context: context,
+        ),
+        if (_detallesExpandidos) ...[
+          const SizedBox(height: 16),
+          // Categoría (6 categorías)
+          _buildFieldLabel(
+            context,
+            AppStrings.t(lang, 'field_type'),
+            lang: lang,
+          ),
+          Semantics(
+            label:
+                '${AppStrings.t(lang, 'field_type')}, ${AppStrings.t(lang, 'optional_semantics')}',
+            hint: AppStrings.t(lang, 'field_type_hint'),
+            child: DropdownButtonFormField<String>(
+              key: _tipoFieldKey,
+              initialValue: _tipoSeleccionado,
+              isExpanded: true,
+              menuMaxHeight: 280.0,
+              dropdownColor: cs.surface,
+              decoration: AegisThemes.inputDecoration(
+                context,
                 isHighContrast: isHighContrast,
-                icon: Icons.error_outline_rounded,
-                accentColor: cs.error,
-                text: _errorAutocompletar!,
+                hintText: AppStrings.t(lang, 'field_type_hint'),
               ),
-            ),
-          ],
-
-          if (_tieneResultadoIA) ...[
-            const SizedBox(height: 12),
-            Semantics(
-              liveRegion: true,
-              child: Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: cs.surface,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: cs.outline,
-                    width: isHighContrast ? 2.0 : 1.0,
+              items: _tiposIncidente.map((val) {
+                return DropdownMenuItem<String>(
+                  value: val,
+                  child: Text(
+                    AppStrings.t(lang, 'type_$val'),
+                    style: TextStyle(fontSize: 13, color: cs.onSurface),
                   ),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: [
-                        if (fuenteLabel.isNotEmpty)
-                          Chip(
-                            visualDensity: VisualDensity.compact,
-                            label: Text(
-                              fuenteLabel,
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                                color: cs.onSurface,
-                              ),
-                            ),
-                            backgroundColor: cs.surfaceContainerHighest,
-                            side: BorderSide(
-                              color: cs.outline,
-                              width: isHighContrast ? 1.8 : 1.0,
-                            ),
-                          ),
-                        if (_nivelUrgenciaIA != null)
-                          Chip(
-                            visualDensity: VisualDensity.compact,
-                            label: Text(
-                              '${AppStrings.t(lang, 'ai_assist_urgency_label')}: $_nivelUrgenciaIA/5',
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                                color: isHighContrast
-                                    ? Colors.black
-                                    : cs.onPrimaryContainer,
-                              ),
-                            ),
-                            backgroundColor: isHighContrast
-                                ? AegisThemes.hcAccent
-                                : cs.primaryContainer,
-                          ),
-                        if (_esBarreraAccesibilidadIA)
-                          Chip(
-                            visualDensity: VisualDensity.compact,
-                            label: Text(
-                              AppStrings.t(lang, 'ai_assist_barrier_badge'),
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                                color: isHighContrast
-                                    ? Colors.black
-                                    : cs.onSecondaryContainer,
-                              ),
-                            ),
-                            backgroundColor: isHighContrast
-                                ? AegisThemes.hcFocus
-                                : cs.secondaryContainer,
-                          ),
-                      ],
-                    ),
-                    if (_tituloIA != null && _tituloIA!.isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      Text(
-                        _tituloIA!,
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
-                          color: cs.onSurface,
-                        ),
-                      ),
-                    ],
-                    if (_areaSugerida != null && _areaSugerida!.isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      Text(
-                        AppStrings.t(lang, 'ai_assist_area_label'),
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: cs.onSurfaceVariant,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        _areaSugerida!,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: cs.onSurface,
-                        ),
-                      ),
-                    ],
-                    if (_instruccionesIA != null &&
-                        _instruccionesIA!.isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      Text(
-                        AppStrings.t(lang, 'ai_assist_instructions_label'),
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: cs.onSurfaceVariant,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        _instruccionesIA!,
-                        style: TextStyle(
-                          fontSize: 13,
-                          height: 1.4,
-                          color: cs.onSurface,
-                        ),
-                      ),
-                    ],
-                    if (_camposFaltantes.isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      Text(
-                        AppStrings.t(lang, 'ai_assist_missing_label'),
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: cs.onSurfaceVariant,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      ..._camposFaltantes.map(
-                        (campo) => Padding(
-                          padding: const EdgeInsets.only(bottom: 2),
-                          child: Text(
-                            '• $campo',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: cs.onSurface,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                    if (_imagenBytes != null &&
-                        _altTextImagen != null &&
-                        _altTextImagen!.isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      _buildSmartAssistNotice(
-                        context: context,
-                        isHighContrast: isHighContrast,
-                        icon: Icons.accessibility_new_rounded,
-                        accentColor: cs.primary,
-                        text: AppStrings.t(lang, 'ai_assist_alt_text_label'),
-                        detail: _altTextImagen,
-                      ),
-                    ],
-                    if (_piiSanitizada) ...[
-                      const SizedBox(height: 8),
-                      _buildSmartAssistNotice(
-                        context: context,
-                        isHighContrast: isHighContrast,
-                        icon: Icons.privacy_tip_outlined,
-                        accentColor: cs.primary,
-                        text: AppStrings.t(lang, 'ai_assist_pii_notice'),
-                      ),
-                    ],
-                    if (_anonimatoForzado) ...[
-                      const SizedBox(height: 8),
-                      _buildSmartAssistNotice(
-                        context: context,
-                        isHighContrast: isHighContrast,
-                        icon: Icons.shield_outlined,
-                        accentColor: cs.secondary,
-                        text: AppStrings.t(
-                          lang,
-                          'ai_assist_anon_forced_notice',
-                        ),
-                        detail: _justificacionModalidad,
-                      ),
-                    ] else if (_justificacionModalidad != null &&
-                        _justificacionModalidad!.isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      Text(
-                        _justificacionModalidad!,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: cs.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
+                );
+              }).toList(),
+              onChanged: (val) {
+                setState(() {
+                  _tipoSeleccionado = val;
+                  _categoriaEditadaManualmente = true;
+                });
+              },
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          // Edificio / Zona
+          _buildFieldLabel(
+            context,
+            AppStrings.t(lang, 'field_zone'),
+            lang: lang,
+          ),
+          Semantics(
+            label:
+                '${AppStrings.t(lang, 'field_zone')}, ${AppStrings.t(lang, 'optional_semantics')}',
+            hint: AppStrings.t(lang, 'field_zone_hint'),
+            child: DropdownButtonFormField<String>(
+              key: _zonaFieldKey,
+              initialValue: _zonaSeleccionada,
+              isExpanded: true,
+              menuMaxHeight: 350.0,
+              dropdownColor: cs.surface,
+              decoration: AegisThemes.inputDecoration(
+                context,
+                isHighContrast: isHighContrast,
+                hintText: AppStrings.t(lang, 'field_zone_hint'),
+              ),
+              items: _zonasCampus.map((zona) {
+                final zonaText = zona == _zonaPorConfirmar
+                    ? AppStrings.t(lang, 'zone_por_confirmar')
+                    : AppStrings.zoneLabel(lang, zona);
+                return DropdownMenuItem<String>(
+                  value: zona,
+                  child: Text(
+                    zonaText,
+                    style: TextStyle(fontSize: 13, color: cs.onSurface),
+                  ),
+                );
+              }).toList(),
+              onChanged: (val) {
+                setState(() {
+                  _zonaSeleccionada = val;
+                  _zonaEditadaManualmente = true;
+                });
+              },
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          // Urgencia
+          _buildFieldLabel(
+            context,
+            AppStrings.t(lang, 'field_priority'),
+            lang: lang,
+          ),
+          _buildPrioridadRail(context, isHighContrast, lang),
+          const SizedBox(height: 16),
+
+          // Modalidad: Reporte Anónimo vs Con seguimiento
+          _buildFieldLabel(
+            context,
+            AppStrings.t(lang, 'mode_label'),
+            lang: lang,
+          ),
+          _buildModalidadSelector(context, isHighContrast, lang),
+          if (!_esAnonimo) ...[
+            const SizedBox(height: 16),
+            _buildFieldLabel(
+              context,
+              AppStrings.t(lang, 'field_phone'),
+              lang: lang,
+            ),
+            Semantics(
+              label:
+                  '${AppStrings.t(lang, 'field_phone')}, ${AppStrings.t(lang, 'optional_semantics')}',
+              hint: AppStrings.t(lang, 'field_phone_hint'),
+              child: TextFormField(
+                controller: _telefonoController,
+                keyboardType: TextInputType.phone,
+                maxLength: 30,
+                style: TextStyle(fontSize: 14, color: cs.onSurface),
+                decoration: AegisThemes.inputDecoration(
+                  context,
+                  isHighContrast: isHighContrast,
+                  hintText: AppStrings.t(lang, 'field_phone_hint'),
+                ).copyWith(counterText: ''),
               ),
             ),
           ],
         ],
-      ),
+      ],
     );
   }
 
@@ -1836,7 +2054,7 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
     HapticFeedback.selectionClick();
     if (mounted) {
       setState(() {
-        _listeningTarget = null;
+        _isListening = false;
         _tabIndex = nuevoIndice;
       });
     }
@@ -2111,19 +2329,9 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
                                     ),
                                   ),
                                 ),
-                                const SizedBox(height: 4),
+                                const SizedBox(height: 14),
 
-                                // Subtítulo
-                                Text(
-                                  AppStrings.t(lang, 'report_subtitle'),
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    color: cs.onSurfaceVariant,
-                                  ),
-                                ),
-                                const SizedBox(height: 20),
-
-                                // Selector simple de rol (>=48dp)
+                                // a) Selector compacto de rol en una sola línea (>=48dp)
                                 _buildFieldLabel(
                                   context,
                                   AppStrings.t(lang, 'role_label'),
@@ -2137,289 +2345,30 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
                                 ),
                                 const SizedBox(height: 16),
 
-                                // Bloque superior: Reporte Inteligente asistido por IA (voz, texto o foto)
-                                _buildSmartAssistBlock(
+                                // b) Caja principal "¿Qué pasó?" con micrófono, foto y miniatura
+                                _buildDescripcionPrincipal(
+                                  context,
+                                  isHighContrast,
+                                  lang,
+                                ),
+
+                                // c) Fila compacta de chips informativos
+                                _buildAutoChipsWrap(
+                                  context,
+                                  isHighContrast,
+                                  lang,
+                                ),
+                                const SizedBox(height: 16),
+
+                                // d) Sección colapsable "Ajustar detalles (opcional)"
+                                _buildAjustarDetallesSection(
                                   context,
                                   isHighContrast,
                                   lang,
                                 ),
                                 const SizedBox(height: 20),
 
-                                // Campo: Ubicación en el campus
-                                _buildFieldLabel(
-                                  context,
-                                  AppStrings.t(lang, 'field_zone'),
-                                  lang: lang,
-                                  isRequired: true,
-                                ),
-                                Semantics(
-                                  label:
-                                      '${AppStrings.t(lang, 'field_zone')}, ${AppStrings.t(lang, 'required_semantics')}',
-                                  hint: AppStrings.t(lang, 'field_zone_hint'),
-                                  child: DropdownButtonFormField<String>(
-                                    key: _zonaFieldKey,
-                                    initialValue: _zonaSeleccionada,
-                                    isExpanded: true,
-                                    menuMaxHeight: 350.0,
-                                    dropdownColor: cs.surface,
-                                    decoration: AegisThemes.inputDecoration(
-                                      context,
-                                      isHighContrast: isHighContrast,
-                                      hintText: AppStrings.t(
-                                        lang,
-                                        'field_zone_hint',
-                                      ),
-                                    ),
-                                    items: _zonasCampus.map((zona) {
-                                      final zonaText = zona == _zonaPorConfirmar
-                                          ? AppStrings.t(
-                                              lang,
-                                              'zone_por_confirmar',
-                                            )
-                                          : AppStrings.zoneLabel(lang, zona);
-                                      return DropdownMenuItem<String>(
-                                        value: zona,
-                                        child: Text(
-                                          zonaText,
-                                          style: TextStyle(
-                                            fontSize: 13,
-                                            color: cs.onSurface,
-                                          ),
-                                        ),
-                                      );
-                                    }).toList(),
-                                    onChanged: (val) {
-                                      setState(() {
-                                        _zonaSeleccionada = val;
-                                      });
-                                    },
-                                    validator: (val) {
-                                      if (val == null || val.isEmpty) {
-                                        return AppStrings.t(
-                                          lang,
-                                          'field_zone_error',
-                                        );
-                                      }
-                                      return null;
-                                    },
-                                  ),
-                                ),
-                                const SizedBox(height: 16),
-
-                                // Campo: Tipo de incidente (6 categorías)
-                                _buildFieldLabel(
-                                  context,
-                                  AppStrings.t(lang, 'field_type'),
-                                  lang: lang,
-                                  isRequired: true,
-                                ),
-                                Semantics(
-                                  label:
-                                      '${AppStrings.t(lang, 'field_type')}, ${AppStrings.t(lang, 'required_semantics')}',
-                                  hint: AppStrings.t(lang, 'field_type_hint'),
-                                  child: DropdownButtonFormField<String>(
-                                    key: _tipoFieldKey,
-                                    initialValue: _tipoSeleccionado,
-                                    isExpanded: true,
-                                    menuMaxHeight: 280.0,
-                                    dropdownColor: cs.surface,
-                                    decoration: AegisThemes.inputDecoration(
-                                      context,
-                                      isHighContrast: isHighContrast,
-                                      hintText: AppStrings.t(
-                                        lang,
-                                        'field_type_hint',
-                                      ),
-                                    ),
-                                    items: _tiposIncidente.map((val) {
-                                      return DropdownMenuItem<String>(
-                                        value: val,
-                                        child: Text(
-                                          AppStrings.t(lang, 'type_$val'),
-                                          style: TextStyle(
-                                            fontSize: 13,
-                                            color: cs.onSurface,
-                                          ),
-                                        ),
-                                      );
-                                    }).toList(),
-                                    onChanged: (val) {
-                                      setState(() {
-                                        _tipoSeleccionado = val;
-                                      });
-                                    },
-                                    validator: (val) {
-                                      if (val == null || val.isEmpty) {
-                                        return AppStrings.t(
-                                          lang,
-                                          'field_type_error',
-                                        );
-                                      }
-                                      return null;
-                                    },
-                                  ),
-                                ),
-                                const SizedBox(height: 16),
-
-                                // Campo: Prioridad (Segmented Control accesible >=48dp)
-                                _buildFieldLabel(
-                                  context,
-                                  AppStrings.t(lang, 'field_priority'),
-                                  lang: lang,
-                                  isRequired: true,
-                                ),
-                                _buildPrioridadRail(
-                                  context,
-                                  isHighContrast,
-                                  lang,
-                                ),
-                                const SizedBox(height: 16),
-
-                                // Campo: Detalles de la situación + Botón Dictar por voz (STT)
-                                _buildFieldLabel(
-                                  context,
-                                  AppStrings.t(lang, 'field_details'),
-                                  lang: lang,
-                                ),
-                                Semantics(
-                                  label:
-                                      '${AppStrings.t(lang, 'field_details')}, ${AppStrings.t(lang, 'optional_semantics')}',
-                                  hint: AppStrings.t(
-                                    lang,
-                                    'field_details_hint',
-                                  ),
-                                  child: TextFormField(
-                                    controller: _descripcionController,
-                                    maxLines: 3,
-                                    maxLength: 500,
-                                    style: TextStyle(
-                                      fontSize: 14,
-                                      color: cs.onSurface,
-                                    ),
-                                    decoration: AegisThemes.inputDecoration(
-                                      context,
-                                      isHighContrast: isHighContrast,
-                                      hintText: AppStrings.t(
-                                        lang,
-                                        'field_details_hint',
-                                      ),
-                                    ).copyWith(counterText: ''),
-                                  ),
-                                ),
-                                const SizedBox(height: 10),
-                                ConstrainedBox(
-                                  constraints: const BoxConstraints(
-                                    minWidth: double.infinity,
-                                    minHeight: 48,
-                                  ),
-                                  child: OutlinedButton.icon(
-                                    onPressed: () => _alternarDictadoPorVoz(
-                                      target: 'descripcion',
-                                    ),
-                                    icon: ExcludeSemantics(
-                                      child: Icon(
-                                        _listeningTarget == 'descripcion'
-                                            ? Icons.stop_circle_outlined
-                                            : Icons.mic_none_rounded,
-                                        size: 20,
-                                        color: _listeningTarget == 'descripcion'
-                                            ? cs.error
-                                            : cs.primary,
-                                      ),
-                                    ),
-                                    label: Text(
-                                      _listeningTarget == 'descripcion'
-                                          ? AppStrings.t(lang, 'btn_voice_stop')
-                                          : AppStrings.t(
-                                              lang,
-                                              'btn_voice_dictate',
-                                            ),
-                                      style: TextStyle(
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.w600,
-                                        color: _listeningTarget == 'descripcion'
-                                            ? cs.error
-                                            : cs.onSurface,
-                                      ),
-                                    ),
-                                    style: OutlinedButton.styleFrom(
-                                      minimumSize: const Size(
-                                        double.infinity,
-                                        48,
-                                      ),
-                                      side: BorderSide(
-                                        color: _listeningTarget == 'descripcion'
-                                            ? cs.error
-                                            : cs.outline,
-                                        width: isHighContrast ||
-                                                _listeningTarget ==
-                                                    'descripcion'
-                                            ? 2.0
-                                            : 1.2,
-                                      ),
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(8),
-                                      ),
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 14,
-                                        vertical: 12,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(height: 16),
-
-                                // Modalidad: Reporte Anónimo vs Con seguimiento (>=48dp)
-                                _buildFieldLabel(
-                                  context,
-                                  AppStrings.t(lang, 'mode_label'),
-                                  lang: lang,
-                                  isRequired: true,
-                                ),
-                                _buildModalidadSelector(
-                                  context,
-                                  isHighContrast,
-                                  lang,
-                                ),
-                                const SizedBox(height: 16),
-
-                                // Campo: Teléfono de contacto (oculto en modo anónimo para proteger identidad)
-                                if (!_esAnonimo) ...[
-                                  _buildFieldLabel(
-                                    context,
-                                    AppStrings.t(lang, 'field_phone'),
-                                    lang: lang,
-                                  ),
-                                  Semantics(
-                                    label:
-                                        '${AppStrings.t(lang, 'field_phone')}, ${AppStrings.t(lang, 'optional_semantics')}',
-                                    hint: AppStrings.t(
-                                      lang,
-                                      'field_phone_hint',
-                                    ),
-                                    child: TextFormField(
-                                      controller: _telefonoController,
-                                      keyboardType: TextInputType.phone,
-                                      maxLength: 30,
-                                      style: TextStyle(
-                                        fontSize: 14,
-                                        color: cs.onSurface,
-                                      ),
-                                      decoration: AegisThemes.inputDecoration(
-                                        context,
-                                        isHighContrast: isHighContrast,
-                                        hintText: AppStrings.t(
-                                          lang,
-                                          'field_phone_hint',
-                                        ),
-                                      ).copyWith(counterText: ''),
-                                    ),
-                                  ),
-                                  const SizedBox(height: 24),
-                                ] else
-                                  const SizedBox(height: 8),
-
-                                // Botón de Envío (>=52dp sin techo fijo para escalado de fuente 200%)
+                                // e) Botón principal de Envío (>=52dp)
                                 ConstrainedBox(
                                   constraints: const BoxConstraints(
                                     minWidth: double.infinity,
@@ -2674,21 +2623,37 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
   }
 }
 
-/// Hoja modal persistente y accesible que muestra la confirmación de folio,
-/// consulta las instrucciones personalizadas de Gemini (polling 2s x 3)
-/// y gestiona la lectura en voz alta respetando TalkBack/VoiceOver.
+/// Hoja modal consolidada y accesible que muestra la confirmación de folio,
+/// estado del análisis, orientación inmediata ("Qué hacer ahora")
+/// y lectura automática en voz alta únicamente sobre instrucciones definitivas.
 class _ConfirmacionGuiaSheet extends StatefulWidget {
   const _ConfirmacionGuiaSheet({
     required this.incidenteId,
     required this.instruccionesPreliminares,
     required this.isHighContrast,
     required this.lang,
+    required this.analisisListo,
+    this.areaResponsable,
+    this.nivelUrgenciaInicial,
+    this.categoriaInicial,
+    this.esBarreraInicial = false,
+    this.piiSanitizada = false,
+    this.esAnonimo = false,
+    this.camposFaltantes = const [],
   });
 
   final String incidenteId;
   final String instruccionesPreliminares;
   final bool isHighContrast;
   final String lang;
+  final bool analisisListo;
+  final String? areaResponsable;
+  final int? nivelUrgenciaInicial;
+  final String? categoriaInicial;
+  final bool esBarreraInicial;
+  final bool piiSanitizada;
+  final bool esAnonimo;
+  final List<String> camposFaltantes;
 
   @override
   State<_ConfirmacionGuiaSheet> createState() => _ConfirmacionGuiaSheetState();
@@ -2698,17 +2663,25 @@ class _ConfirmacionGuiaSheetState extends State<_ConfirmacionGuiaSheet> {
   late String _instruccionesActuales;
   int? _nivelUrgencia;
   String? _categoriaSugerida;
+  String? _areaResponsable;
   bool _esBarreraAccesibilidad = false;
-  bool _consultandoGemini = true;
-  bool _guiaGeminiLista = false;
+  bool _piiSanitizada = false;
+  List<String> _camposFaltantes = const [];
+  bool _consultandoGuia = false;
   bool _isSpeaking = false;
   bool _inicioEjecutado = false;
-  String? _pollingErrorKey;
 
   @override
   void initState() {
     super.initState();
     _instruccionesActuales = widget.instruccionesPreliminares;
+    _nivelUrgencia = widget.nivelUrgenciaInicial;
+    _categoriaSugerida = widget.categoriaInicial;
+    _areaResponsable = widget.areaResponsable;
+    _esBarreraAccesibilidad = widget.esBarreraInicial;
+    _piiSanitizada = widget.piiSanitizada;
+    _camposFaltantes = widget.camposFaltantes.take(2).toList();
+    _consultandoGuia = !widget.analisisListo;
   }
 
   @override
@@ -2767,19 +2740,16 @@ class _ConfirmacionGuiaSheetState extends State<_ConfirmacionGuiaSheet> {
   }
 
   Future<void> _ejecutarFlujoGuia({required bool lectorSistemaActivo}) async {
-    // Regla de coexistencia: si TalkBack/VoiceOver NO está activo, inicia confirmación Fase 1
-    // y espera su finalización antes de reproducir la Fase 2.
-    Future<void>? fase1TtsFuture;
-    if (!lectorSistemaActivo) {
-      final msgConfirm = widget.lang == 'en'
-          ? 'Report submitted. Folio ${widget.incidenteId}. Checking safety instructions.'
-          : '${AppStrings.t(widget.lang, 'confirm_title')}. Folio ${widget.incidenteId}.';
-      fase1TtsFuture = _hablarTexto(msgConfirm);
+    if (widget.analisisListo) {
+      if (!lectorSistemaActivo && mounted) {
+        await _hablarTexto(_instruccionesActuales);
+      }
+      return;
     }
 
-    // Polling máximo 6 intentos con backoff progresivo hacia GET /api/v1/incidentes/:id/instrucciones
+    // Polling progresivo hacia GET /api/v1/incidentes/:id/instrucciones
+    // SIN reproducir TTS sobre textos placeholder mientras consulta.
     const delaysSeconds = [2, 2, 3, 3, 4, 4];
-    String? errorKey;
 
     for (final delaySeconds in delaysSeconds) {
       if (!mounted) return;
@@ -2797,67 +2767,109 @@ class _ConfirmacionGuiaSheetState extends State<_ConfirmacionGuiaSheet> {
             final ia = jsonMap['analisis_ia'] as Map<String, dynamic>;
             final nuevasInstrucciones =
                 ia['instrucciones_usuario']?.toString().trim();
+            final nuevaArea = ia['area_responsable']?.toString().trim();
+            final nuevosFaltantes =
+                (ia['campos_faltantes'] as List<dynamic>?)
+                    ?.map((e) => e.toString().trim())
+                    .where((e) => e.isNotEmpty)
+                    .take(2)
+                    .toList();
+
             if (mounted) {
               setState(() {
                 if (nuevasInstrucciones != null &&
                     nuevasInstrucciones.isNotEmpty) {
                   _instruccionesActuales = nuevasInstrucciones;
                 }
-                _nivelUrgencia = (ia['nivel_urgencia'] as num?)?.toInt();
-                _categoriaSugerida = ia['categoria_sugerida']?.toString();
+                _nivelUrgencia =
+                    (ia['nivel_urgencia'] as num?)?.toInt() ?? _nivelUrgencia;
+                _categoriaSugerida =
+                    ia['categoria_sugerida']?.toString().trim() ??
+                        _categoriaSugerida;
+                if (nuevaArea != null && nuevaArea.isNotEmpty) {
+                  _areaResponsable = nuevaArea;
+                }
                 _esBarreraAccesibilidad =
-                    ia['es_barrera_accesibilidad'] == true;
-                _guiaGeminiLista = true;
-                _consultandoGemini = false;
-                _pollingErrorKey = null;
+                    ia['es_barrera_accesibilidad'] == true ||
+                        _esBarreraAccesibilidad;
+                if (ia['pii_sanitizada'] == true) {
+                  _piiSanitizada = true;
+                }
+                if (nuevosFaltantes != null) {
+                  _camposFaltantes = nuevosFaltantes;
+                }
+                _consultandoGuia = false;
               });
             }
             if (!lectorSistemaActivo && mounted) {
-              if (fase1TtsFuture != null) {
-                await fase1TtsFuture;
-              }
-              if (mounted) {
-                await _hablarTexto(_instruccionesActuales);
-              }
+              await _hablarTexto(_instruccionesActuales);
             }
             return;
           }
         } else if (res.statusCode == 404) {
-          errorKey = 'confirm_polling_not_found';
           break;
-        } else if (res.statusCode == 429) {
-          errorKey = 'confirm_polling_rate_limit';
-        } else if (res.statusCode >= 500) {
-          errorKey = 'confirm_polling_server_error';
         }
       } catch (_) {
-        errorKey = 'confirm_polling_server_error';
+        // Continúa reintentando hasta agotar el backoff
       }
     }
 
-    // Fallback local si Gemini aún no terminó o falló tras los 6 intentos
     if (mounted) {
       setState(() {
-        _consultandoGemini = false;
-        _pollingErrorKey = errorKey ?? 'confirm_polling_fallback';
+        _consultandoGuia = false;
       });
       if (!lectorSistemaActivo) {
-        if (fase1TtsFuture != null) {
-          await fase1TtsFuture;
-        }
-        if (mounted) {
-          await _hablarTexto(_instruccionesActuales);
-        }
+        await _hablarTexto(_instruccionesActuales);
       }
     }
+  }
+
+  Widget _buildModalChip(
+    BuildContext context, {
+    required String label,
+    Color? backgroundColor,
+    Color? textColor,
+    bool bordered = true,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: backgroundColor ?? cs.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(16),
+        border: bordered
+            ? Border.all(
+                color: cs.outline,
+                width: widget.isHighContrast ? 2 : 1,
+              )
+            : null,
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w700,
+          color: textColor ?? cs.onSurface,
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final lectorSistemaActivo = MediaQuery.accessibleNavigationOf(context);
     final bottomPadding = MediaQuery.of(context).viewInsets.bottom;
     final lang = widget.lang;
+
+    final areaMostrada = (_areaResponsable != null &&
+            _areaResponsable!.isNotEmpty)
+        ? _areaResponsable!
+        : (_categoriaSugerida != null &&
+                _categoriaSugerida!.isNotEmpty &&
+                AppStrings.t(lang, 'type_${_categoriaSugerida!}') !=
+                    'type_${_categoriaSugerida!}'
+            ? AppStrings.t(lang, 'type_${_categoriaSugerida!}')
+            : null);
 
     return SafeArea(
       child: SingleChildScrollView(
@@ -2903,60 +2915,61 @@ class _ConfirmacionGuiaSheetState extends State<_ConfirmacionGuiaSheet> {
             ),
             const SizedBox(height: 8),
 
-            // Folio y badges de triaje IA
+            // Fila compacta de chips: Folio, Urgencia, Área y badges discretos
             Wrap(
-              spacing: 8,
-              runSpacing: 8,
+              spacing: 6,
+              runSpacing: 6,
               children: [
-                Chip(
-                  label: Text(
-                    'Folio: ${widget.incidenteId}',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w700,
-                      color: cs.onSurface,
-                    ),
-                  ),
-                  backgroundColor: cs.surfaceContainerHighest,
-                  side: BorderSide(
-                    color: cs.outline,
-                    width: widget.isHighContrast ? 2 : 1,
-                  ),
+                _buildModalChip(
+                  context,
+                  label: 'Folio: ${widget.incidenteId}',
                 ),
                 if (_nivelUrgencia != null)
-                  Chip(
-                    label: Text(
-                      '${AppStrings.t(lang, 'ai_assist_urgency_label')} $_nivelUrgencia/5${_categoriaSugerida != null ? ' • ${AppStrings.t(lang, 'type_${_categoriaSugerida!}') != 'type_${_categoriaSugerida!}' ? AppStrings.t(lang, 'type_${_categoriaSugerida!}') : _categoriaSugerida}' : ''}',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        color: widget.isHighContrast
-                            ? Colors.black
-                            : cs.onPrimaryContainer,
-                      ),
-                    ),
+                  _buildModalChip(
+                    context,
+                    label:
+                        '${AppStrings.t(lang, 'ai_assist_urgency_label')} $_nivelUrgencia/5',
                     backgroundColor: widget.isHighContrast
                         ? AegisThemes.hcAccent
                         : cs.primaryContainer,
+                    textColor: widget.isHighContrast
+                        ? Colors.black
+                        : cs.onPrimaryContainer,
+                    bordered: widget.isHighContrast,
+                  ),
+                if (areaMostrada != null)
+                  _buildModalChip(
+                    context,
+                    label:
+                        '${AppStrings.t(lang, 'confirm_area_label')}: $areaMostrada',
+                  ),
+                if (widget.esAnonimo)
+                  _buildModalChip(
+                    context,
+                    label: AppStrings.t(lang, 'report_anon_chip'),
+                  ),
+                if (_piiSanitizada)
+                  _buildModalChip(
+                    context,
+                    label: AppStrings.t(lang, 'report_pii_chip'),
                   ),
                 if (_esBarreraAccesibilidad)
-                  Chip(
-                    label: Text(
-                      AppStrings.t(lang, 'ai_assist_barrier_badge'),
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        color: widget.isHighContrast
-                            ? Colors.black
-                            : cs.onSecondaryContainer,
-                      ),
-                    ),
+                  _buildModalChip(
+                    context,
+                    label: AppStrings.t(lang, 'ai_assist_barrier_badge'),
                     backgroundColor: widget.isHighContrast
                         ? AegisThemes.hcFocus
                         : cs.secondaryContainer,
+                    textColor: widget.isHighContrast
+                        ? Colors.black
+                        : cs.onSecondaryContainer,
+                    bordered: widget.isHighContrast,
                   ),
               ],
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 14),
 
-            // Contenedor con liveRegion para TalkBack / VoiceOver
+            // Bloque "Qué hacer ahora" con liveRegion para TalkBack / VoiceOver
             Semantics(
               liveRegion: true,
               child: Container(
@@ -2974,7 +2987,30 @@ class _ConfirmacionGuiaSheetState extends State<_ConfirmacionGuiaSheet> {
                   children: [
                     Row(
                       children: [
-                        if (_consultandoGemini) ...[
+                        ExcludeSemantics(
+                          child: Icon(
+                            Icons.health_and_safety_outlined,
+                            size: 18,
+                            color: cs.primary,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            AppStrings.t(lang, 'guide_explanation_title'),
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: cs.onSurface,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    if (_consultandoGuia)
+                      Row(
+                        children: [
                           SizedBox(
                             width: 14,
                             height: 14,
@@ -2986,58 +3022,37 @@ class _ConfirmacionGuiaSheetState extends State<_ConfirmacionGuiaSheet> {
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              AppStrings.t(lang, 'confirm_polling'),
+                              AppStrings.t(lang, 'confirm_loading_guide'),
                               style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
+                                fontSize: 13,
                                 color: cs.onSurfaceVariant,
                               ),
                             ),
                           ),
-                        ] else ...[
-                          ExcludeSemantics(
-                            child: Icon(
-                              Icons.health_and_safety_outlined,
-                              size: 18,
-                              color: cs.primary,
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              _guiaGeminiLista
-                                  ? AppStrings.t(lang, 'confirm_instructions_ia')
-                                  : AppStrings.t(lang, 'confirm_instructions'),
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                                color: cs.onSurface,
-                              ),
-                            ),
-                          ),
                         ],
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      _instruccionesActuales,
-                      style: TextStyle(
-                        fontSize: 15,
-                        height: 1.45,
-                        color: cs.onSurface,
-                      ),
-                    ),
-                    if (!_consultandoGemini &&
-                        !_guiaGeminiLista &&
-                        _pollingErrorKey != null) ...[
-                      const SizedBox(height: 8),
+                      )
+                    else ...[
                       Text(
-                        AppStrings.t(lang, _pollingErrorKey!),
+                        _instruccionesActuales,
                         style: TextStyle(
-                          fontSize: 12,
-                          color: cs.onSurfaceVariant,
+                          fontSize: 15,
+                          height: 1.45,
+                          color: cs.onSurface,
                         ),
                       ),
+                      if (_camposFaltantes.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          '${AppStrings.t(lang, 'confirm_pending_prefix')}: ${_camposFaltantes.take(2).join(' · ')}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
                     ],
                   ],
                 ),
@@ -3045,19 +3060,21 @@ class _ConfirmacionGuiaSheetState extends State<_ConfirmacionGuiaSheet> {
             ),
             const SizedBox(height: 16),
 
-            // Controles grandes (>=48dp) de Lectura en Voz Alta (TTS)
+            // Botón alternable "Detener lectura" / "Repetir lectura" (>=48dp)
             ConstrainedBox(
               constraints: const BoxConstraints(
                 minWidth: double.infinity,
                 minHeight: 48,
               ),
               child: OutlinedButton.icon(
-                onPressed: _isSpeaking
-                    ? _detenerLectura
-                    : () {
-                        VoiceService.instance.desbloquearAudioWeb();
-                        _hablarTexto(_instruccionesActuales);
-                      },
+                onPressed: _consultandoGuia
+                    ? null
+                    : (_isSpeaking
+                        ? _detenerLectura
+                        : () {
+                            VoiceService.instance.desbloquearAudioWeb();
+                            _hablarTexto(_instruccionesActuales);
+                          }),
                 icon: ExcludeSemantics(
                   child: Icon(
                     _isSpeaking
@@ -3069,9 +3086,7 @@ class _ConfirmacionGuiaSheetState extends State<_ConfirmacionGuiaSheet> {
                 label: Text(
                   _isSpeaking
                       ? AppStrings.t(lang, 'confirm_stop_tts')
-                      : (lectorSistemaActivo
-                          ? AppStrings.t(lang, 'confirm_play_tts')
-                          : AppStrings.t(lang, 'confirm_repeat')),
+                      : AppStrings.t(lang, 'guide_btn_repeat'),
                   style: TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.w700,

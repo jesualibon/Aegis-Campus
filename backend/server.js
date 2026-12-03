@@ -15,6 +15,10 @@ const nodemailer = require('nodemailer');
 const googleTTS = require('google-tts-api');
 const { pool, initDB } = require('./database/db');
 const {
+    AREAS_UVM_MERIDA,
+    sanitizarDatosPersonales,
+    limitarInstrucciones,
+    contieneRiesgoEvacuacion,
     analizarIncidente,
     generarAnalisisFallback,
     generarDiagnosticoCampus,
@@ -865,6 +869,150 @@ app.post('/api/v1/incidentes/autocompletar', autocompleteLimiter, express.json({
     }
 });
 
+function normalizarTextoSimple(valor = '') {
+    return String(valor || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .trim();
+}
+
+function normalizarCategoriaBorrador(valor = '') {
+    const norm = normalizarTextoSimple(valor);
+    if (norm === 'emergencia_medica' || norm === 'medica') return 'medica';
+    if (norm === 'acoso_convivencia') return 'acoso_convivencia';
+    if (norm === 'seguridad') return 'seguridad';
+    if (norm === 'accesibilidad') return 'accesibilidad';
+    if (norm === 'infraestructura_aula' || norm === 'infraestructura') return 'infraestructura_aula';
+    if (norm === 'incendio') return 'incendio';
+    if (norm === 'otro') return 'otro';
+    return '';
+}
+
+function inferirAreaResponsable(tipoEmergencia = '', categoriaSugerida = '') {
+    const tipoNorm = normalizarCategoriaBorrador(tipoEmergencia);
+    if (tipoNorm === 'medica' || categoriaSugerida === 'Médica') return 'Enfermería';
+    if (tipoNorm === 'acoso_convivencia') return 'Bienestar Estudiantil y Género';
+    if (tipoNorm === 'accesibilidad' || categoriaSugerida === 'Accesibilidad') return 'Mantenimiento e Infraestructura';
+    if (tipoNorm === 'infraestructura_aula') return 'Soporte TI / Aulas';
+    if (tipoNorm === 'incendio' || categoriaSugerida === 'Infraestructura') return 'Mantenimiento e Infraestructura';
+    return 'Seguridad Campus';
+}
+
+function construirAnalisisDesdeBorradorIA(borradorIa, {
+    tipo_emergencia,
+    severidad,
+    zona_id,
+    descripcion,
+    areaResponsableLimpia,
+    esBarreraFlag,
+    idioma,
+    nivel_lectura
+}) {
+    if (!borradorIa || typeof borradorIa !== 'object' || Array.isArray(borradorIa)) {
+        return null;
+    }
+
+    const rawInstr = typeof borradorIa.instrucciones_inmediatas === 'string'
+        ? borradorIa.instrucciones_inmediatas
+        : (typeof borradorIa.instrucciones_usuario === 'string' ? borradorIa.instrucciones_usuario : '');
+    const instrSan = sanitizarDatosPersonales(sanitizeString(rawInstr, 450));
+    const instruccionesDefinitivas = limitarInstrucciones(instrSan.textoSanitizado, 260);
+    if (instruccionesDefinitivas.length < 10) {
+        return null;
+    }
+
+    const catEnviada = normalizarCategoriaBorrador(tipo_emergencia);
+    if (borradorIa.categoria !== undefined && borradorIa.categoria !== null && String(borradorIa.categoria).trim() !== '') {
+        const catBorrador = normalizarCategoriaBorrador(borradorIa.categoria);
+        if (!catBorrador || catBorrador !== catEnviada) {
+            return null;
+        }
+    }
+
+    const zonaBorradorRaw = borradorIa.edificio_zona || borradorIa.zona_id || borradorIa.zona;
+    if (typeof zonaBorradorRaw === 'string' && zonaBorradorRaw.trim()) {
+        if (normalizarTextoSimple(zonaBorradorRaw) !== normalizarTextoSimple(zona_id)) {
+            return null;
+        }
+    }
+
+    const mencionaEvacuacion = /(?:15\s*m(?:etros?|eters?)?|evacu(?:a|e|ar|ate)|naachkunsaba)/i.test(instruccionesDefinitivas);
+    const esEvacuable = catEnviada === 'incendio' || ((catEnviada === 'infraestructura_aula' || catEnviada === 'otro') && contieneRiesgoEvacuacion(descripcion));
+    if (mencionaEvacuacion && !esEvacuable) {
+        return null;
+    }
+
+    let piiCampos = false;
+    const camposFaltantes = (Array.isArray(borradorIa.campos_faltantes) ? borradorIa.campos_faltantes : [])
+        .map((c) => {
+            const limpio = sanitizeString(String(c || ''), 120);
+            const san = sanitizarDatosPersonales(limpio);
+            if (san.piiSanitizada) piiCampos = true;
+            return san.textoSanitizado.slice(0, 50).trim();
+        })
+        .filter((c) => c.length >= 2)
+        .slice(0, 2);
+
+    const rawArea = sanitizeString(typeof borradorIa.area_responsable === 'string' ? borradorIa.area_responsable : '', 80);
+    const areaSan = sanitizarDatosPersonales(rawArea);
+    let areaResponsable = inferirAreaResponsable(tipo_emergencia, '');
+    if (AREAS_UVM_MERIDA.includes(areaSan.textoSanitizado)) {
+        areaResponsable = areaSan.textoSanitizado;
+    } else if (areaResponsableLimpia && AREAS_UVM_MERIDA.includes(areaResponsableLimpia)) {
+        areaResponsable = areaResponsableLimpia;
+    }
+
+    const esBarrera = Boolean(
+        esBarreraFlag === true ||
+        borradorIa.es_barrera_accesibilidad === true ||
+        catEnviada === 'accesibilidad'
+    );
+
+    const fallbackBase = generarAnalisisFallback({
+        tipo_emergencia,
+        severidad,
+        zona_id,
+        descripcion,
+        es_barrera_accesibilidad: esBarrera,
+        idioma,
+        nivel_lectura
+    });
+
+    const urgenciaRaw = Number(borradorIa.nivel_urgencia);
+    const nivelUrgencia = Number.isFinite(urgenciaRaw) && urgenciaRaw >= 1
+        ? Math.min(5, Math.max(1, Math.round(urgenciaRaw)))
+        : fallbackBase.nivel_urgencia;
+
+    const piiSanitizada = Boolean(
+        borradorIa.pii_sanitizada === true ||
+        instrSan.piiSanitizada ||
+        piiCampos ||
+        areaSan.piiSanitizada
+    );
+
+    const anonimatoForzado = Boolean(
+        borradorIa.anonimato_forzado === true ||
+        catEnviada === 'acoso_convivencia'
+    );
+
+    const fuente = borradorIa.fuente === 'ia' ? 'ia' : 'local';
+
+    return {
+        categoria_sugerida: fallbackBase.categoria_sugerida,
+        nivel_urgencia: nivelUrgencia,
+        es_barrera_accesibilidad: Boolean(esBarrera || fallbackBase.es_barrera_accesibilidad),
+        resumen_ejecutivo: fallbackBase.resumen_ejecutivo,
+        instrucciones_usuario: instruccionesDefinitivas,
+        acciones_operador: fallbackBase.acciones_operador,
+        area_responsable: areaResponsable,
+        campos_faltantes: camposFaltantes,
+        pii_sanitizada: piiSanitizada,
+        anonimato_forzado: anonimatoForzado,
+        fuente
+    };
+}
+
 // Ruta REST: Crear Reporte de Emergencia
 app.post('/api/v1/incidentes', reportLimiter, async (req, res) => {
     try {
@@ -889,7 +1037,8 @@ app.post('/api/v1/incidentes', reportLimiter, async (req, res) => {
             area_responsable,
             modalidad,
             es_barrera_accesibilidad,
-            alt_text_imagen
+            alt_text_imagen,
+            borrador_ia
         } = req.body || {};
 
         tipo_emergencia = tipo_emergencia || categoria;
@@ -902,7 +1051,13 @@ app.post('/api/v1/incidentes', reportLimiter, async (req, res) => {
         const rolValidado = ROLES_VALIDOS.includes(rolNorm) ? rolNorm : null;
 
         const modalidadNorm = sanitizeString(typeof modalidad === 'string' ? modalidad : '', 30).toLowerCase();
-        const modalidadValidada = MODALIDADES_VALIDAS.includes(modalidadNorm) ? modalidadNorm : null;
+        let modalidadValidada = MODALIDADES_VALIDAS.includes(modalidadNorm) ? modalidadNorm : null;
+        if (
+            normalizarCategoriaBorrador(tipo_emergencia) === 'acoso_convivencia' ||
+            (borrador_ia && typeof borrador_ia === 'object' && borrador_ia.anonimato_forzado === true)
+        ) {
+            modalidadValidada = 'anonimo';
+        }
 
         const areaResponsableLimpia = sanitizeString(typeof area_responsable === 'string' ? area_responsable : '', 80) || null;
         const altTextImagenLimpio = sanitizeString(typeof alt_text_imagen === 'string' ? alt_text_imagen : '', 300) || null;
@@ -974,6 +1129,21 @@ app.post('/api/v1/incidentes', reportLimiter, async (req, res) => {
         }
 
         const coordsValidadas = validarCoordenadas(coordenadas);
+        const idioma = sanitizeString(req.body?.idioma || '', 10).toLowerCase() || undefined;
+        const nivel_lectura = sanitizeString(req.body?.nivel_lectura || '', 30).toLowerCase() || undefined;
+
+        const analisisDesdeBorrador = construirAnalisisDesdeBorradorIA(borrador_ia, {
+            tipo_emergencia,
+            severidad,
+            zona_id,
+            descripcion,
+            areaResponsableLimpia,
+            esBarreraFlag,
+            idioma,
+            nivel_lectura
+        });
+
+        const areaResponsableEfectiva = areaResponsableLimpia || analisisDesdeBorrador?.area_responsable || null;
 
         // Búsqueda asíncrona parametrizada en expedientes_soap con objeto por defecto
         const expedienteSoap = await buscarExpedienteSoap(telefono, nombre_reportante);
@@ -981,7 +1151,7 @@ app.post('/api/v1/incidentes', reportLimiter, async (req, res) => {
         // Adjuntar metadatos enriquecidos en expediente_json sin alterar el schema SQL
         const metadatosReporte = {};
         if (rolValidado) metadatosReporte.rol = rolValidado;
-        if (areaResponsableLimpia) metadatosReporte.area_responsable = areaResponsableLimpia;
+        if (areaResponsableEfectiva) metadatosReporte.area_responsable = areaResponsableEfectiva;
         if (modalidadValidada) metadatosReporte.modalidad = modalidadValidada;
         if (esBarreraFlag !== null) metadatosReporte.es_barrera_accesibilidad = esBarreraFlag;
         if (altTextImagenLimpio) metadatosReporte.alt_text_imagen = altTextImagenLimpio;
@@ -994,13 +1164,13 @@ app.post('/api/v1/incidentes', reportLimiter, async (req, res) => {
         const estado = "REPORTADO";
         const descFinal = descripcion || "Sin descripción proporcionada.";
 
-        // Inserción en la tabla incidentes incluyendo correo y recibe_alertas
+        // Inserción en la tabla incidentes incluyendo correo, recibe_alertas y analisis_ia si viene borrador_ia válido
         const insertQuery = `
             INSERT INTO incidentes (
                 id, telefono, tipo_emergencia, severidad, zona_id, 
                 lat, lng, descripcion, estado, timestamp, expediente_json,
-                recibe_alertas, correo
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+                recibe_alertas, correo, analisis_ia
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb)
             RETURNING *;
         `;
         const insertValues = [
@@ -1016,7 +1186,8 @@ app.post('/api/v1/incidentes', reportLimiter, async (req, res) => {
             timestamp,
             JSON.stringify(expedienteSoap),
             aceptaAlertas,
-            correoSanitizado
+            correoSanitizado,
+            analisisDesdeBorrador ? JSON.stringify(analisisDesdeBorrador) : null
         ];
 
         const { rows: insertedRows } = await pool.query(insertQuery, insertValues);
@@ -1040,21 +1211,58 @@ app.post('/api/v1/incidentes', reportLimiter, async (req, res) => {
             estado: nuevoIncidenteDB.estado,
             timestamp: nuevoIncidenteDB.timestamp,
             expediente_soap: nuevoIncidenteDB.expediente_json,
-            analisis_ia: nuevoIncidenteDB.analisis_ia || null,
+            analisis_ia: nuevoIncidenteDB.analisis_ia || analisisDesdeBorrador || null,
             ...(rolValidado ? { rol: rolValidado } : {}),
-            ...(areaResponsableLimpia ? { area_responsable: areaResponsableLimpia } : {}),
+            ...(areaResponsableEfectiva ? { area_responsable: areaResponsableEfectiva } : {}),
             ...(modalidadValidada ? { modalidad: modalidadValidada } : {}),
             ...(esBarreraFlag !== null ? { es_barrera_accesibilidad: esBarreraFlag } : {}),
             ...(altTextImagenLimpio ? { alt_text_imagen: altTextImagenLimpio } : {})
         };
 
-        const idioma = sanitizeString(req.body?.idioma || '', 10).toLowerCase() || undefined;
-        const nivel_lectura = sanitizeString(req.body?.nivel_lectura || '', 30).toLowerCase() || undefined;
-
         // Invalidar caché de diagnóstico predictivo al ingresar un nuevo incidente
         invalidarCacheDiagnostico();
 
-        // Guía preliminar síncrona (<1ms) mediante motor heurístico para latencia cero en el cliente
+        // Emitir alerta en tiempo real exclusivamente a operadores autenticados en el Centro de Mando Web
+        io.to('operadores').emit('nueva_alerta', nuevoIncidente);
+
+        if (analisisDesdeBorrador) {
+            // Reutiliza el análisis validado de borrador_ia sin lanzar otro analizarIncidente redundante
+            setImmediate(async () => {
+                io.to('operadores').emit('incidente_analizado', {
+                    id: nuevoIncidente.id,
+                    analisis_ia: analisisDesdeBorrador,
+                    fuente_ia: analisisDesdeBorrador.fuente
+                });
+
+                try {
+                    await enviarNotificacionIncidente(nuevoIncidente, analisisDesdeBorrador);
+                } catch (mailErr) {
+                    console.error('[Email] Error en despacho asíncrono de notificación:', mailErr);
+                }
+            });
+
+            return res.status(201).json({
+                mensaje: "Emergencia registrada y transmitida al Centro de Mando con éxito.",
+                incidente: {
+                    id: nuevoIncidente.id,
+                    zona_id: nuevoIncidente.zona_id,
+                    tipo_emergencia: nuevoIncidente.tipo_emergencia,
+                    severidad: nuevoIncidente.severidad,
+                    estado: nuevoIncidente.estado,
+                    timestamp: nuevoIncidente.timestamp,
+                    ...(rolValidado ? { rol: rolValidado } : {}),
+                    ...(areaResponsableEfectiva ? { area_responsable: areaResponsableEfectiva } : {}),
+                    ...(modalidadValidada ? { modalidad: modalidadValidada } : {}),
+                    ...(esBarreraFlag !== null ? { es_barrera_accesibilidad: esBarreraFlag } : {}),
+                    ...(altTextImagenLimpio ? { alt_text_imagen: altTextImagenLimpio } : {})
+                },
+                analisis_listo: true,
+                analisis_ia: analisisDesdeBorrador,
+                instrucciones_preliminares: analisisDesdeBorrador.instrucciones_usuario
+            });
+        }
+
+        // Guía preliminar síncrona (<1ms) mediante motor heurístico para latencia cero cuando no hay borrador_ia
         const preliminar = generarAnalisisFallback({
             tipo_emergencia: nuevoIncidente.tipo_emergencia,
             severidad: nuevoIncidente.severidad,
@@ -1064,9 +1272,6 @@ app.post('/api/v1/incidentes', reportLimiter, async (req, res) => {
             idioma,
             nivel_lectura
         });
-
-        // Emitir alerta en tiempo real exclusivamente a operadores autenticados en el Centro de Mando Web
-        io.to('operadores').emit('nueva_alerta', nuevoIncidente);
 
         // Despacho en segundo plano asíncrono (sin bloquear la respuesta HTTP 201)
         setImmediate(async () => {
@@ -1082,12 +1287,20 @@ app.post('/api/v1/incidentes', reportLimiter, async (req, res) => {
                     nivel_lectura
                 });
 
-                analisisPersistido = analisis_ia;
+                const areaInferida = areaResponsableLimpia || inferirAreaResponsable(
+                    nuevoIncidente.tipo_emergencia,
+                    analisis_ia.categoria_sugerida
+                );
+                analisisPersistido = {
+                    ...analisis_ia,
+                    area_responsable: areaInferida,
+                    fuente: fuente_ia === 'heuristica_fallback' ? 'local' : 'ia'
+                };
 
                 // Persistir resultado validado en Neon PostgreSQL (columna JSONB)
                 await pool.query(
                     'UPDATE incidentes SET analisis_ia = $1::jsonb WHERE id = $2;',
-                    [JSON.stringify(analisis_ia), nuevoIncidente.id]
+                    [JSON.stringify(analisisPersistido), nuevoIncidente.id]
                 );
 
                 // Invalidar caché para que el siguiente diagnóstico refleje el nuevo analisis_ia
@@ -1096,7 +1309,7 @@ app.post('/api/v1/incidentes', reportLimiter, async (req, res) => {
                 // Emitir actualización en tiempo real exclusivamente a la sala de operadores
                 io.to('operadores').emit('incidente_analizado', {
                     id: nuevoIncidente.id,
-                    analisis_ia,
+                    analisis_ia: analisisPersistido,
                     fuente_ia
                 });
             } catch (iaErr) {
@@ -1120,11 +1333,12 @@ app.post('/api/v1/incidentes', reportLimiter, async (req, res) => {
                 estado: nuevoIncidente.estado,
                 timestamp: nuevoIncidente.timestamp,
                 ...(rolValidado ? { rol: rolValidado } : {}),
-                ...(areaResponsableLimpia ? { area_responsable: areaResponsableLimpia } : {}),
+                ...(areaResponsableEfectiva ? { area_responsable: areaResponsableEfectiva } : {}),
                 ...(modalidadValidada ? { modalidad: modalidadValidada } : {}),
                 ...(esBarreraFlag !== null ? { es_barrera_accesibilidad: esBarreraFlag } : {}),
                 ...(altTextImagenLimpio ? { alt_text_imagen: altTextImagenLimpio } : {})
             },
+            analisis_listo: false,
             instrucciones_preliminares: preliminar.instrucciones_usuario
         });
     } catch (err) {
@@ -1345,7 +1559,12 @@ app.get('/api/v1/incidentes/:id/instrucciones', instruccionesLimiter, async (req
                     categoria_sugerida: ia.categoria_sugerida,
                     nivel_urgencia: ia.nivel_urgencia,
                     es_barrera_accesibilidad: Boolean(ia.es_barrera_accesibilidad),
-                    instrucciones_usuario: ia.instrucciones_usuario
+                    instrucciones_usuario: ia.instrucciones_usuario,
+                    ...(ia.area_responsable ? { area_responsable: ia.area_responsable } : {}),
+                    ...(Array.isArray(ia.campos_faltantes) ? { campos_faltantes: ia.campos_faltantes } : {}),
+                    ...(typeof ia.pii_sanitizada === 'boolean' ? { pii_sanitizada: ia.pii_sanitizada } : {}),
+                    ...(typeof ia.anonimato_forzado === 'boolean' ? { anonimato_forzado: ia.anonimato_forzado } : {}),
+                    ...(ia.fuente ? { fuente: ia.fuente } : {})
                 }
                 : null
         });

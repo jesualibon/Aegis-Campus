@@ -126,6 +126,8 @@ const AutocompletarIaRawSchema = z.object({
 }).strict();
 
 const AutocompletarIncidenteSchema = AutocompletarIaRawSchema.extend({
+    instrucciones_inmediatas: z.string().trim().min(10).max(260),
+    campos_faltantes: z.array(z.string().trim().min(2).max(50)).max(2),
     pii_sanitizada: z.boolean(),
     anonimato_forzado: z.boolean(),
     fuente: z.enum(['ia', 'local'])
@@ -157,7 +159,7 @@ const ANALISIS_RESPONSE_SCHEMA = {
         },
         instrucciones_usuario: {
             type: Type.STRING,
-            description: 'Pasos breves y claros de primeros auxilios no invasivos o ruta alterna segura, aptos para lectura en voz alta (<=450 caracteres).'
+            description: '2 a 3 oraciones claras, breves y concisas (<=260 caracteres), aptas para lectura en voz alta. Nunca recomendar evacuación de 15m salvo incendio, fuego, humo, fuga grave o daño estructural.'
         },
         acciones_operador: {
             type: Type.ARRAY,
@@ -303,12 +305,12 @@ const AUTOCOMPLETE_RESPONSE_SCHEMA = {
         },
         instrucciones_inmediatas: {
             type: Type.STRING,
-            description: 'Instrucciones claras, seguras y accionables en el idioma solicitado.'
+            description: '2 a 3 oraciones claras, seguras y accionables (<=260 caracteres) en el idioma solicitado; nunca evacuación salvo incendio, fuego, humo, fuga o daño estructural.'
         },
         campos_faltantes: {
             type: Type.ARRAY,
             items: { type: Type.STRING },
-            description: 'Lista de datos útiles faltantes en el idioma solicitado (arreglo vacío si no falta nada).'
+            description: 'Máximo 2 puntos muy breves (<=50 caracteres cada uno) con datos faltantes en el idioma solicitado (arreglo vacío si no falta nada).'
         }
     },
     required: [
@@ -448,6 +450,19 @@ function truncar(texto, maxLen) {
     return `${str.slice(0, Math.max(0, maxLen - 3)).trim()}...`;
 }
 
+function limitarInstrucciones(texto = '', maxLen = 260) {
+    const limpio = String(texto || '').replace(/\s+/g, ' ').trim();
+    if (!limpio) return '';
+    const oraciones = limpio.match(/[^.!?]+[.!?]*/g) || [limpio];
+    const seleccion = oraciones.slice(0, 3).map((s) => s.trim()).filter(Boolean);
+    let combinado = seleccion.join(' ').trim();
+    while (seleccion.length > 1 && combinado.length > maxLen) {
+        seleccion.pop();
+        combinado = seleccion.join(' ').trim();
+    }
+    return truncar(combinado, maxLen);
+}
+
 function parsearJsonSeguro(rawText) {
     if (typeof rawText !== 'string' || !rawText.trim()) return null;
     const limpio = rawText
@@ -576,6 +591,13 @@ const KEYWORDS_INCENDIO_CRITICO = [
     'cables caidos', 'derrumbe', 'llamas'
 ];
 
+const KEYWORDS_EVACUACION_INFRA = [
+    'incendio', 'fuego', 'humo', 'llamas', 'explosion',
+    'fuga', 'derrumbe', 'dano estructural', 'colapso',
+    'corto circuito', 'cortocircuito', 'cables caidos',
+    'fire', 'smoke', 'gas leak', 'structural damage'
+];
+
 const KEYWORDS_SEGURIDAD_CRITICA = [
     'arma', 'agresion', 'violencia', 'intruso', 'amenaza', 'pelea',
     'secuestro', 'acoso', 'robo', 'asalto'
@@ -590,8 +612,18 @@ function contieneAlguna(textoNormalizado, lista) {
     return lista.some((kw) => textoNormalizado.includes(kw));
 }
 
-function generarAnalisisFallback({ tipo_emergencia = '', severidad = 'MEDIA', zona_id = 'Campus UVM Mérida', descripcion = '', es_barrera_accesibilidad = false } = {}) {
+function contieneRiesgoEvacuacion(texto = '') {
+    return contieneAlguna(normalizarTexto(texto), KEYWORDS_EVACUACION_INFRA);
+}
+
+function generarAnalisisFallback({ tipo_emergencia = '', severidad = 'MEDIA', zona_id = 'Campus UVM Mérida', descripcion = '', es_barrera_accesibilidad = false, idioma = 'es' } = {}) {
     const zona = truncar(zona_id || 'Campus UVM Mérida', 80);
+    const idiomaNorm = ['es', 'en', 'yua'].includes(String(idioma || '').toLowerCase().trim())
+        ? String(idioma).toLowerCase().trim()
+        : 'es';
+    const zonaTexto = normalizarTexto(zona) === 'por confirmar'
+        ? (idiomaNorm === 'en' ? 'the campus' : (idiomaNorm === 'yua' ? 'najil xook' : 'el campus'))
+        : zona;
     const tipoNorm = normalizarTexto(tipo_emergencia);
     const sevNorm = String(severidad || 'MEDIA').toUpperCase().trim();
     const descLimpia = redactarPII(descripcion || '');
@@ -605,27 +637,64 @@ function generarAnalisisFallback({ tipo_emergencia = '', severidad = 'MEDIA', zo
         contieneAlguna(descNorm, KEYWORDS_ACCESIBILIDAD);
 
     let categoriaSugerida = 'Seguridad';
+    let esAcoso = false;
+    let requiereEvacuacion = false;
 
-    if (contieneAlguna(descNorm, KEYWORDS_MEDICA_CRITICA)) {
+    // 1. Priorizar SIEMPRE el tipoNorm explícito antes de buscar palabras clave de infraestructura
+    if (tipoNorm === 'emergencia_medica' || tipoNorm === 'medica') {
         categoriaSugerida = 'Médica';
-        nivelUrgencia = 5;
-    } else if (contieneAlguna(descNorm, KEYWORDS_INCENDIO_CRITICO)) {
-        categoriaSugerida = 'Infraestructura';
-        nivelUrgencia = 5;
-    } else if (tipoNorm === 'acoso_convivencia' || contieneAlguna(descNorm, KEYWORDS_SEGURIDAD_CRITICA)) {
+        if (contieneAlguna(descNorm, KEYWORDS_MEDICA_CRITICA)) {
+            nivelUrgencia = 5;
+        } else {
+            nivelUrgencia = Math.max(nivelUrgencia, 4);
+        }
+    } else if (tipoNorm === 'acoso_convivencia') {
         categoriaSugerida = 'Seguridad';
+        esAcoso = true;
         nivelUrgencia = Math.max(nivelUrgencia, 4);
-    } else if (esBarrera) {
-        categoriaSugerida = (tipoNorm === 'medica' || tipoNorm === 'emergencia_medica') ? 'Médica' : 'Accesibilidad';
-    } else if (tipoNorm === 'infraestructura_aula' || contieneAlguna(descNorm, KEYWORDS_INFRAESTRUCTURA)) {
+    } else if (tipoNorm === 'accesibilidad') {
+        categoriaSugerida = 'Accesibilidad';
+        nivelUrgencia = Math.max(nivelUrgencia, 3);
+    } else if (tipoNorm === 'infraestructura_aula') {
         categoriaSugerida = 'Infraestructura';
-    } else if (tipoNorm === 'medica' || tipoNorm === 'emergencia_medica') {
-        categoriaSugerida = 'Médica';
+        requiereEvacuacion = contieneAlguna(descNorm, KEYWORDS_EVACUACION_INFRA);
+        if (requiereEvacuacion) {
+            nivelUrgencia = 5;
+        }
     } else if (tipoNorm === 'incendio') {
         categoriaSugerida = 'Infraestructura';
-        nivelUrgencia = Math.max(nivelUrgencia, 4);
+        requiereEvacuacion = true;
+        nivelUrgencia = contieneAlguna(descNorm, KEYWORDS_EVACUACION_INFRA) ? 5 : Math.max(nivelUrgencia, 4);
     } else if (tipoNorm === 'seguridad') {
         categoriaSugerida = 'Seguridad';
+        esAcoso = contieneAlguna(descNorm, KEYWORDS_ACOSO_CONVIVENCIA);
+        if (esAcoso || contieneAlguna(descNorm, KEYWORDS_SEGURIDAD_CRITICA)) {
+            nivelUrgencia = Math.max(nivelUrgencia, 4);
+        }
+    } else {
+        // 2. Fallback por palabras clave cuando tipoNorm es 'otro' o no especificado
+        if (contieneAlguna(descNorm, KEYWORDS_MEDICA_CRITICA) || esCasoMedico(descNorm)) {
+            categoriaSugerida = 'Médica';
+            nivelUrgencia = contieneAlguna(descNorm, KEYWORDS_MEDICA_CRITICA) ? 5 : Math.max(nivelUrgencia, 4);
+        } else if (contieneAlguna(descNorm, KEYWORDS_INCENDIO_CRITICO) || contieneAlguna(descNorm, KEYWORDS_EVACUACION_INFRA)) {
+            categoriaSugerida = 'Infraestructura';
+            requiereEvacuacion = true;
+            nivelUrgencia = 5;
+        } else if (contieneAlguna(descNorm, KEYWORDS_ACOSO_CONVIVENCIA)) {
+            categoriaSugerida = 'Seguridad';
+            esAcoso = true;
+            nivelUrgencia = Math.max(nivelUrgencia, 4);
+        } else if (contieneAlguna(descNorm, KEYWORDS_SEGURIDAD_CRITICA)) {
+            categoriaSugerida = 'Seguridad';
+            nivelUrgencia = Math.max(nivelUrgencia, 4);
+        } else if (esBarrera) {
+            categoriaSugerida = 'Accesibilidad';
+        } else if (contieneAlguna(descNorm, KEYWORDS_SOPORTE_AULA) || contieneAlguna(descNorm, KEYWORDS_INFRAESTRUCTURA)) {
+            categoriaSugerida = 'Infraestructura';
+            requiereEvacuacion = false;
+        } else {
+            categoriaSugerida = 'Seguridad';
+        }
     }
 
     let resumenEjecutivo;
@@ -634,31 +703,47 @@ function generarAnalisisFallback({ tipo_emergencia = '', severidad = 'MEDIA', zo
 
     if (categoriaSugerida === 'Accesibilidad') {
         resumenEjecutivo = `Barrera de accesibilidad reportada en ${zona} (urgencia ${nivelUrgencia}/5). Requiere asistencia directa y liberación de paso.`;
-        instruccionesUsuario = `Permanezca en un punto seguro y visible en ${zona}. Evite forzar el paso por escaleras o desniveles; personal del campus va en camino para habilitar una ruta alterna accesible y asistirle.`;
+        instruccionesUsuario = `Permanece en un punto seguro y visible en ${zonaTexto}. Evita forzar escaleras o desniveles; personal del campus va en camino para habilitar una ruta accesible.`;
         accionesOperador = [
             `Despachar personal de apoyo a ${zona} para evaluar y retirar la obstrucción o barrera física.`,
             'Asistir de inmediato a la persona reportante y guiarla por una ruta nivelada y segura.',
             'Reportar el hallazgo a Mantenimiento e Inclusión Universitaria para corrección permanente.'
         ];
     } else if (categoriaSugerida === 'Médica') {
-        resumenEjecutivo = `Incidente médico en ${zona} (urgencia ${nivelUrgencia}/5).${esBarrera ? ' Involucra condición de accesibilidad.' : ''} Atención médica requerida.`;
-        instruccionesUsuario = `Mantenga la calma en ${zona}. No mueva bruscamente a la persona afectada salvo peligro inmediato, despeje el área para ventilación y espere la llegada de Servicio Médico UVM.`;
+        resumenEjecutivo = `Incidente médico en ${zona} (urgencia ${nivelUrgencia}/5).${esBarrera ? ' Involucra condición de accesibilidad.' : ''} Atención de Enfermería requerida.`;
+        instruccionesUsuario = `Mantén la calma en ${zonaTexto}. No muevas bruscamente a la persona afectada salvo peligro inmediato, despeja el área para ventilación y espera a Enfermería.`;
         accionesOperador = [
-            `Despachar de inmediato a Servicio Médico y brigadistas de primeros auxilios hacia ${zona}.`,
-            'Despejar accesos y asegurar ruta libre para traslado en camilla o ambulancia si es necesario.',
+            `Despachar de inmediato a Enfermería / Servicio Médico y brigadistas de primeros auxilios hacia ${zona}.`,
+            'Despejar accesos y asegurar ruta libre para valoración o traslado en camilla si es necesario.',
             'Verificar en el Centro de Mando el expediente SOAP y contactar emergencias externas (911) si la urgencia es crítica.'
         ];
-    } else if (categoriaSugerida === 'Infraestructura') {
-        resumenEjecutivo = `Riesgo de infraestructura o protección civil en ${zona} (urgencia ${nivelUrgencia}/5). Se requiere acordonamiento preventivo.`;
-        instruccionesUsuario = `Aléjese al menos 15 metros de la zona afectada en ${zona}. Evacue por las salidas señalizadas sin usar elevadores y siga las indicaciones de los brigadistas hacia el punto de reunión.`;
+    } else if (categoriaSugerida === 'Infraestructura' && requiereEvacuacion) {
+        resumenEjecutivo = `Riesgo de incendio, fuga o daño estructural en ${zona} (urgencia ${nivelUrgencia}/5). Se requiere acordonamiento preventivo.`;
+        instruccionesUsuario = `Aléjate al menos 15 metros de la zona afectada en ${zonaTexto}. Evacua por las salidas señalizadas sin usar elevadores y dirígete al punto de reunión.`;
         accionesOperador = [
             `Enviar brigada de Protección Civil y personal de seguridad a ${zona} para acordonar el perímetro.`,
-            'Evaluar corte preventivo de energía o suministros y coordinar evacuación ordenada si existe humo, fuego o daño estructural.',
+            'Evaluar corte preventivo de energía o suministros y coordinar evacuación ordenada.',
             'Notificar a Mantenimiento del campus y, en caso de incendio o fuga grave, activar apoyo de Bomberos (911).'
         ];
+    } else if (categoriaSugerida === 'Infraestructura') {
+        resumenEjecutivo = `Falla de equipo, aula o infraestructura en ${zona} (urgencia ${nivelUrgencia}/5). Canalizado a Soporte TI / Aulas o Mantenimiento.`;
+        instruccionesUsuario = `No manipules cables eléctricos ni intentes abrir el equipo en ${zonaTexto}. Mantén despejada el área de trabajo y espera a Soporte TI / Aulas o Mantenimiento.`;
+        accionesOperador = [
+            `Canalizar la incidencia en ${zona} a Soporte TI / Aulas o Mantenimiento e Infraestructura.`,
+            'Revisar equipo audiovisual, conectividad o mobiliario y confirmar disponibilidad de aula alterna si se requiere.',
+            'Registrar el restablecimiento del servicio en el Centro de Mando.'
+        ];
+    } else if (esAcoso) {
+        resumenEjecutivo = `Reporte confidencial de acoso o convivencia en ${zona} (urgencia ${nivelUrgencia}/5). Activar resguardo y Bienestar Estudiantil.`;
+        instruccionesUsuario = `Resguárdate en un espacio iluminado con personal en ${zonaTexto}. Tu reporte es confidencial y se canaliza a Bienestar Estudiantil y Género; pide apoyo a Seguridad si hay riesgo.`;
+        accionesOperador = [
+            'Activar protocolo confidencial con Bienestar Estudiantil y Género protegiendo la identidad reportante.',
+            `Despachar acompañamiento discreto de Seguridad Campus hacia ${zona} para resguardo inmediato.`,
+            'Registrar seguimiento en bitácora reservada y canalizar apoyo psicológico.'
+        ];
     } else {
-        resumenEjecutivo = `Incidente de seguridad reportado en ${zona} (urgencia ${nivelUrgencia}/5). Verificación táctica en curso.`;
-        instruccionesUsuario = `Resguárdese en el aula, oficina o punto iluminado más cercano con personal institucional cerca de ${zona}. Evite confrontaciones directas y permanezca atento a las indicaciones de seguridad.`;
+        resumenEjecutivo = `Incidente de seguridad reportado en ${zona} (urgencia ${nivelUrgencia}/5). Verificación en curso.`;
+        instruccionesUsuario = `Resguárdate en el aula u oficina iluminada más cercana con personal en ${zonaTexto}. Evita confrontaciones directas y espera indicaciones de Seguridad Campus.`;
         accionesOperador = [
             `Despachar elemento de vigilancia más cercano a ${zona} para verificación visual inmediata.`,
             'Monitorear accesos cercanos y resguardar a estudiantes o personal en el perímetro.',
@@ -666,26 +751,34 @@ function generarAnalisisFallback({ tipo_emergencia = '', severidad = 'MEDIA', zo
         ];
     }
 
-    const idiomaNorm = ['es', 'en', 'yua'].includes(String(arguments[0]?.idioma || '').toLowerCase().trim())
-        ? String(arguments[0].idioma).toLowerCase().trim()
-        : 'es';
-
     if (idiomaNorm === 'en') {
-        const guiaEn = {
-            Accesibilidad: `Stay in a safe, visible area at ${zona}. Do not force stairs or obstacles; campus staff is on the way to clear an accessible route and assist you.`,
-            Médica: `Stay calm at ${zona}. Do not move the injured person unless there is immediate danger, keep space clear for air, and wait for UVM Medical Service.`,
-            Infraestructura: `Move at least 15 meters away from the hazard at ${zona}. Exit through marked routes without using elevators and follow brigade staff to the assembly point.`,
-            Seguridad: `Take shelter in the nearest lit classroom or office with staff near ${zona}. Avoid confrontation and stay alert for campus security updates.`
-        };
-        instruccionesUsuario = guiaEn[categoriaSugerida] || guiaEn.Seguridad;
+        if (categoriaSugerida === 'Accesibilidad') {
+            instruccionesUsuario = `Stay in a safe, visible area at ${zonaTexto}. Do not force stairs or obstacles; campus staff is on the way to clear an accessible route.`;
+        } else if (categoriaSugerida === 'Médica') {
+            instruccionesUsuario = `Stay calm at ${zonaTexto}. Do not move the affected person abruptly unless there is immediate danger, keep air space clear, and wait for Nursing.`;
+        } else if (categoriaSugerida === 'Infraestructura' && requiereEvacuacion) {
+            instruccionesUsuario = `Move at least 15 meters away from the hazard at ${zonaTexto}. Exit through marked routes without using elevators and go to the assembly point.`;
+        } else if (categoriaSugerida === 'Infraestructura') {
+            instruccionesUsuario = `Do not handle electrical wiring or open equipment at ${zonaTexto}. Keep the workspace clear and wait for IT / Classroom Support or Maintenance.`;
+        } else if (esAcoso) {
+            instruccionesUsuario = `Move to a well-lit area with staff at ${zonaTexto}. Your report is confidential and routed to Student Wellbeing & Gender; alert Security if in immediate danger.`;
+        } else {
+            instruccionesUsuario = `Take shelter in the nearest lit classroom or office with staff at ${zonaTexto}. Avoid confrontation and wait for Campus Security.`;
+        }
     } else if (idiomaNorm === 'yua') {
-        const guiaYua = {
-            Accesibilidad: `P'áaten ti' jump'éel kúuchil ma'alob yéetel chíika'an ti' ${zona}. Ma' a náakal ti' escalera wa talamil; u máakilo'ob najil xook táan u taalo'ob áantaj.`,
-            Médica: `Ma' a sajaktal ti' ${zona}. Ma' a péeksik le máax k'oja'an wa ma' táan u sajbe'entsilo'; pa'at u k'uchul u ts'aakil najil xook.`,
-            Infraestructura: `Náachkunsaba 15 metros ti' le kúuchil sajbe'entsil ti' ${zona}. Xíimbalnen ti' bejo'ob chíika'ano'ob, ma' a meyajtik elevador.`,
-            Seguridad: `Ooken ti' jump'éel najil xook yaan u sáasil yéetel máako'ob ti' ${zona}. Pa'at u k'uchul u kanan najil xook.`
-        };
-        instruccionesUsuario = guiaYua[categoriaSugerida] || guiaYua.Seguridad;
+        if (categoriaSugerida === 'Accesibilidad') {
+            instruccionesUsuario = `P'áaten ti' kúuchil ma'alob yéetel chíika'an ti' ${zonaTexto}. Ma' a náakal ti' escalera wa talamil; u máakilo'ob najil xook táan u taalo'ob áantaj.`;
+        } else if (categoriaSugerida === 'Médica') {
+            instruccionesUsuario = `Ma' a sajaktal ti' ${zonaTexto}. Ma' a péeksik le máax k'oja'an wa ma' táan u sajbe'entsilo'; pa'at u k'uchul Enfermería.`;
+        } else if (categoriaSugerida === 'Infraestructura' && requiereEvacuacion) {
+            instruccionesUsuario = `Náachkunsaba 15 metros ti' le kúuchil sajbe'entsil ti' ${zonaTexto}. Xíimbalnen ti' bejo'ob chíika'ano'ob, ma' a meyajtik elevador.`;
+        } else if (categoriaSugerida === 'Infraestructura') {
+            instruccionesUsuario = `Ma' a machik cableil corriente mix a je'ik nu'ukul ti' ${zonaTexto}. Pa'at u k'uchul Soporte TI / Aulas wa Mantenimiento.`;
+        } else if (esAcoso) {
+            instruccionesUsuario = `Ooken ti' kúuchil yaan u sáasil yéetel máako'ob ti' ${zonaTexto}. A reporte ku bin ta'aka'an ti' Bienestar Estudiantil y Género; t'aan yéetel Seguridad wa k'a'abéet.`;
+        } else {
+            instruccionesUsuario = `Ooken ti' najil xook yaan u sáasil yéetel máako'ob ti' ${zonaTexto}. Ma' a ba'ate'el; pa'at u k'uchul Seguridad Campus.`;
+        }
     }
 
     return AnalisisIaSchema.parse({
@@ -693,7 +786,7 @@ function generarAnalisisFallback({ tipo_emergencia = '', severidad = 'MEDIA', zo
         nivel_urgencia: Math.min(5, Math.max(1, nivelUrgencia)),
         es_barrera_accesibilidad: Boolean(esBarrera),
         resumen_ejecutivo: truncar(resumenEjecutivo, 240),
-        instrucciones_usuario: truncar(instruccionesUsuario, 450),
+        instrucciones_usuario: limitarInstrucciones(instruccionesUsuario, 260),
         acciones_operador: accionesOperador.map((a) => truncar(a, 180))
     });
 }
@@ -707,11 +800,68 @@ const SYSTEM_INSTRUCTION_TRIAJE = [
     'Tu tarea es clasificar el incidente y generar instrucciones breves, claras y seguras.',
     'Reglas estrictas:',
     '1. Nunca solicites ni inventes datos personales, teléfonos ni diagnósticos clínicos invasivos.',
-    '2. Marca es_barrera_accesibilidad = true siempre que exista obstrucción de rampas, elevadores, pasos peatonales, señalización o cualquier dificultad de movilidad/accesibilidad.',
-    '3. instrucciones_usuario debe ser empático, directo y fácil de entender al leerse en voz alta (Text-to-Speech), respetando el idioma y nivel_lectura si se especifican (es=español, en=inglés, yua=maya yucateco).',
-    '4. resumen_ejecutivo debe tener máximo 2 líneas concisas (<=240 caracteres) en español para el Centro de Mando.',
-    '5. acciones_operador debe contener de 2 a 5 pasos operativos concretos en español para el personal del campus.'
+    '2. Respeta el tipo_emergencia explícito: emergencia_medica/medica -> categoría Médica (primeros auxilios, NUNCA evacuación); acoso_convivencia -> categoría Seguridad con resguardo empático y Bienestar Estudiantil y Género; accesibilidad -> categoría Accesibilidad; infraestructura_aula -> categoría Infraestructura orientada a aula/Soporte TI SIN evacuación de 15m.',
+    '3. Reserva la evacuación de 15 metros ÚNICAMENTE para incendio, fuego, humo, fuga grave o daño estructural.',
+    '4. Marca es_barrera_accesibilidad = true siempre que exista obstrucción de rampas, elevadores, pasos peatonales, señalización o cualquier dificultad de movilidad/accesibilidad.',
+    '5. instrucciones_usuario debe tener 2 a 3 oraciones claras y concisas (<=260 caracteres), fáciles de leer en voz alta (TTS), respetando el idioma y nivel_lectura especificados (es=español, en=inglés, yua=maya yucateco).',
+    '6. resumen_ejecutivo debe tener máximo 2 líneas concisas (<=240 caracteres) en español para el Centro de Mando.',
+    '7. acciones_operador debe contener de 2 a 5 pasos operativos concretos en español para el personal del campus.'
 ].join('\n');
+
+function asegurarCoherenciaAnalisis(analisis, payloadSeguro, idiomaNorm) {
+    const tipoNorm = normalizarTexto(payloadSeguro.tipo_emergencia);
+    const descNorm = normalizarTexto(payloadSeguro.descripcion);
+    const requiereEvacuacion =
+        tipoNorm === 'incendio' ||
+        contieneAlguna(descNorm, KEYWORDS_EVACUACION_INFRA);
+
+    let categoria = analisis.categoria_sugerida;
+    let esBarrera = Boolean(analisis.es_barrera_accesibilidad);
+    let instrucciones = limitarInstrucciones(analisis.instrucciones_usuario, 260);
+    const mencionaEvacuacion = /(?:15\s*m(?:etros?|eters?)?|evacu(?:a|e|ar|ate)|naachkunsaba)/i.test(instrucciones);
+
+    let necesitaFallbackInstrucciones = false;
+    if (tipoNorm === 'emergencia_medica' || tipoNorm === 'medica') {
+        if (categoria !== 'Médica' || mencionaEvacuacion) {
+            categoria = 'Médica';
+            necesitaFallbackInstrucciones = true;
+        }
+    } else if (tipoNorm === 'acoso_convivencia') {
+        if (categoria !== 'Seguridad' || mencionaEvacuacion) {
+            categoria = 'Seguridad';
+            necesitaFallbackInstrucciones = true;
+        }
+    } else if (tipoNorm === 'accesibilidad') {
+        esBarrera = true;
+        if (categoria !== 'Accesibilidad' || mencionaEvacuacion) {
+            categoria = 'Accesibilidad';
+            necesitaFallbackInstrucciones = true;
+        }
+    } else if (tipoNorm === 'infraestructura_aula') {
+        if (categoria !== 'Infraestructura' || (mencionaEvacuacion && !requiereEvacuacion)) {
+            categoria = 'Infraestructura';
+            necesitaFallbackInstrucciones = true;
+        }
+    } else if (mencionaEvacuacion && !requiereEvacuacion) {
+        necesitaFallbackInstrucciones = true;
+    }
+
+    if (necesitaFallbackInstrucciones) {
+        const ref = generarAnalisisFallback({
+            ...payloadSeguro,
+            es_barrera_accesibilidad: esBarrera,
+            idioma: idiomaNorm
+        });
+        instrucciones = ref.instrucciones_usuario;
+    }
+
+    return AnalisisIaSchema.parse({
+        ...analisis,
+        categoria_sugerida: categoria,
+        es_barrera_accesibilidad: esBarrera,
+        instrucciones_usuario: limitarInstrucciones(instrucciones, 260)
+    });
+}
 
 /**
  * Analiza un incidente enviando únicamente los campos operativos permitidos
@@ -742,7 +892,7 @@ async function analizarIncidente({ tipo_emergencia, severidad, zona_id, descripc
 
     const tienePreferenciaLectura = Boolean(idioma || nivel_lectura);
     const instruccionIdioma = tienePreferenciaLectura
-        ? `Adapta exclusivamente el campo "instrucciones_usuario" al idioma "${idiomaNorm}" (es=español, en=inglés, yua=maya yucateco) y nivel de lectura "${nivelNorm}" (oraciones cortas, claras y sin tecnicismos).`
+        ? `Adapta exclusivamente el campo "instrucciones_usuario" al idioma "${idiomaNorm}" (es=español, en=inglés, yua=maya yucateco) y nivel de lectura "${nivelNorm}" (2-3 oraciones cortas, claras y <=260 caracteres).`
         : '';
 
     const prompt = [
@@ -766,7 +916,7 @@ async function analizarIncidente({ tipo_emergencia, severidad, zona_id, descripc
 
     if (resultado) {
         return {
-            analisis_ia: resultado.data,
+            analisis_ia: asegurarCoherenciaAnalisis(resultado.data, payloadSeguro, idiomaNorm),
             fuente_ia: resultado.modelo
         };
     }
@@ -1376,11 +1526,20 @@ const KEYWORDS_ACCESIBILIDAD_AUTO = [
 
 const KEYWORDS_MEDICA_AUTO = [
     ...KEYWORDS_MEDICA_CRITICA,
-    'mareo', 'fractura', 'herida', 'sangrando', 'esguince', 'lesion',
+    'mareo', 'fractura', 'se fracturo', 'herida', 'herido', 'sangrando', 'sangra', 'sangrado',
+    'esguince', 'torcedura', 'lesion', 'se lastimo', 'lastimado', 'lastimada',
     'golpe de calor', 'deshidratacion', 'vomito', 'caida fuerte', 'dolor fuerte',
+    'sufrio una caida', 'tuvo una caida',
+    'persona caida', 'alumno caido', 'estudiante caido', 'se desmayo', 'desmayado', 'desmayada',
+    'se desplomo', 'se tropezo', 'tropezo', 'se golpeo', 'golpe en la cabeza',
+    'quemadura', 'se quemo', 'atragantamiento', 'no reacciona', 'persona tirada',
     'enfermeria', 'fainted', 'unconscious', 'bleeding', 'seizure', 'injury',
-    'fracture', 'chest pain', 'medical emergency', 'k\'oja\'an', 'ki\'ik\''
+    'fracture', 'chest pain', 'medical emergency', 'someone fell', 'person fell',
+    'fell down', 'passed out', 'k\'oja\'an', 'ki\'ik\'', 'luub'
 ];
+
+const ES_CAIDA_NO_MEDICA_REGEX = /\b(?:internet|wifi|wi-fi|red|sistema|conexion|servidor|pagina|plataforma|luz|senal|proyector|pantalla|cable|cables|techo|plafon|muro|pared|arbol|rama|puerta|lampara)\b/;
+const ES_CAIDA_PERSONA_REGEX = /\b(?:persona|alumno|alumna|estudiante|companero|companera|docente|profesor|profesora|maestro|maestra|alguien|senor|senora|joven|chico|chica|visitante|me cai|nos caimos|person fell|someone fell|passed out)\b/;
 
 const KEYWORDS_SEGURIDAD_AUTO = [
     'robo', 'asalto', 'intruso', 'arma', 'pelea', 'rina', 'amenaza',
@@ -1528,7 +1687,19 @@ function esCasoSoporteAula(textoNorm = '') {
 }
 
 function esCasoMedico(textoNorm = '') {
-    return contieneAlguna(textoNorm, KEYWORDS_MEDICA_AUTO);
+    if (contieneAlguna(textoNorm, KEYWORDS_MEDICA_AUTO)) {
+        return true;
+    }
+    const tieneMencionCaida = /\b(?:se cayo|me cai|nos caimos|cayo|caida|fell)\b/.test(textoNorm);
+    if (tieneMencionCaida) {
+        if (!ES_CAIDA_NO_MEDICA_REGEX.test(textoNorm)) {
+            return true;
+        }
+        if (ES_CAIDA_PERSONA_REGEX.test(textoNorm) && !/\b(?:internet|wifi|wi-fi|red|sistema|conexion|servidor|senal)\b/.test(textoNorm)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 function esCasoMedicoCritico(textoNorm = '') {
@@ -1548,9 +1719,9 @@ function obtenerTextosLocalizadosAutocompletar(idioma = 'es') {
             followUpGeneralJustif: 'Se recomienda seguimiento para informarte cuando el área responsable atienda el reporte.',
             anonOptionalJustif: 'Se recomienda reporte anónimo para cuidar tu privacidad mientras se atiende la situación.',
             altFallback: (zona) => `Fotografía adjunta por la persona reportante como evidencia del incidente en ${zona}; requiere revisión visual del equipo de atención.`,
-            missingZone: 'Confirmar edificio, aula o zona exacta del campus',
-            missingDesc: 'Agregar una breve descripción de lo ocurrido',
-            missingRoom: 'Confirmar número de aula o laboratorio específico',
+            missingZone: 'Confirmar edificio o zona exacta',
+            missingDesc: 'Agregar breve descripción',
+            missingRoom: 'Confirmar aula o laboratorio',
             titles: {
                 accesibilidad: 'Barrera de accesibilidad en campus',
                 infraestructura_aula: 'Falla de equipo o infraestructura en aula',
@@ -1564,7 +1735,7 @@ function obtenerTextosLocalizadosAutocompletar(idioma = 'es') {
                 infraestructura_aula: (zona) => `No manipules cables eléctricos ni abras el equipo en ${zona}. Verifica solo que el interruptor externo esté libre de riesgo y espera a Soporte TI / Aulas o Mantenimiento.`,
                 emergencia_medica: (zona) => `Mantén la calma en ${zona}. No muevas bruscamente a la persona afectada salvo peligro inmediato, despeja el espacio para ventilación y espera la llegada de Enfermería.`,
                 seguridad: (zona) => `Resguárdate en el aula u oficina iluminada más cercana con personal en ${zona}. Evita confrontaciones directas y espera indicaciones de Seguridad Campus.`,
-                acoso_convivencia: (zona) => `Resguárdate de inmediato en un lugar seguro e iluminado con personal cerca de ${zona}. Tu reporte se canaliza en modo anónimo a Bienestar Estudiantil y Género.`,
+                acoso_convivencia: (zona) => `Resguárdate de inmediato en un lugar seguro e iluminado con personal en ${zona}. Tu reporte se canaliza en modo anónimo a Bienestar Estudiantil y Género.`,
                 otro: (zona) => `Mantente en una zona segura en ${zona} y comparte cualquier detalle adicional útil con el personal de atención del campus.`
             },
             descFallback: (zona) => `Reporte registrado en ${zona} con evidencia adjunta para valoración del área responsable.`
@@ -1576,9 +1747,9 @@ function obtenerTextosLocalizadosAutocompletar(idioma = 'es') {
             followUpGeneralJustif: 'Follow-up mode is recommended so the responsible campus area can notify you once resolved.',
             anonOptionalJustif: 'Anonymous reporting is recommended to protect your privacy while the issue is addressed.',
             altFallback: (zona) => `Photo attached by the reporter as visual evidence of the incident at ${zona}; awaiting visual review by campus staff.`,
-            missingZone: 'Confirm the exact building, room, or campus zone',
-            missingDesc: 'Add a brief description of what happened',
-            missingRoom: 'Confirm the specific classroom or lab number',
+            missingZone: 'Confirm exact building or zone',
+            missingDesc: 'Add brief description',
+            missingRoom: 'Confirm room or lab number',
             titles: {
                 accesibilidad: 'Campus accessibility barrier reported',
                 infraestructura_aula: 'Classroom equipment or facility issue',
@@ -1604,9 +1775,9 @@ function obtenerTextosLocalizadosAutocompletar(idioma = 'es') {
             followUpGeneralJustif: 'Ma\'alob seguimiento utia\'al u ts\'a\'abal a wojéelt ken ts\'o\'okok u yutskíinta\'al.',
             anonOptionalJustif: 'Ma\'alob reporte anónimo utia\'al u kanáanta\'al a k\'aaba\' le táan u yutskíinta\'al.',
             altFallback: (zona) => `Oochel túuxta\'an utia\'al u ye\'esik ba\'ax úuch ti\' ${zona}; yaan u yila\'al tumen u máakilo\'ob najil xook.`,
-            missingZone: 'A\'al jach ba\'ax edificio, salón wa kúuchil yanik',
+            missingZone: 'A\'al ba\'ax edificio wa kúuchil',
             missingDesc: 'Ts\'íibt junp\'íit ba\'ax úuch',
-            missingRoom: 'A\'al ba\'ax númeroil salón wa laboratorio',
+            missingRoom: 'A\'al ba\'ax salón wa lab',
             titles: {
                 accesibilidad: 'Talamil accesibilidad ichil najil xook',
                 infraestructura_aula: 'Nu\'ukul wa najil xook k\'aschaja\'an',
@@ -1675,7 +1846,7 @@ function generarAutocompletadoFallback({ textoSanitizado = '', idioma = 'es', ro
         justificacion = loc.anonOptionalJustif;
     } else if (contieneAlguna(norm, KEYWORDS_INFRA_GENERAL)) {
         categoria = 'infraestructura_aula';
-        nivelUrgencia = contieneAlguna(norm, KEYWORDS_INCENDIO_CRITICO) ? 5 : 3;
+        nivelUrgencia = contieneAlguna(norm, KEYWORDS_EVACUACION_INFRA) ? 5 : 3;
         areaResponsable = 'Mantenimiento e Infraestructura';
         modalidad = 'con_seguimiento';
     }
@@ -1699,6 +1870,15 @@ function generarAutocompletadoFallback({ textoSanitizado = '', idioma = 'es', ro
         camposFaltantes.push(loc.missingRoom);
     }
 
+    let instruccionesInmediatas = (loc.instr[categoria] || loc.instr.otro)(zonaTexto);
+    if (categoria === 'infraestructura_aula' && contieneAlguna(norm, KEYWORDS_EVACUACION_INFRA)) {
+        instruccionesInmediatas = idioma === 'en'
+            ? `Move at least 15 meters away from the hazard at ${zonaTexto}. Exit via marked routes without using elevators.`
+            : (idioma === 'yua'
+                ? `Náachkunsaba 15 metros ti' le kúuchil sajbe'entsil ti' ${zonaTexto}. Xíimbalnen ti' bejo'ob chíika'ano'ob.`
+                : `Aléjate al menos 15 metros de la zona afectada en ${zonaTexto}. Evacua por salidas señalizadas sin usar elevadores.`);
+    }
+
     return {
         titulo: truncar(loc.titles[categoria] || loc.titles.otro, 120),
         categoria,
@@ -1710,8 +1890,8 @@ function generarAutocompletadoFallback({ textoSanitizado = '', idioma = 'es', ro
         justificacion_modalidad: truncar(justificacion, 260),
         descripcion_limpia: truncar(descripcionLimpia, 600),
         alt_text_imagen: tieneImagen ? truncar(loc.altFallback(zonaTexto), 300) : '',
-        instrucciones_inmediatas: truncar((loc.instr[categoria] || loc.instr.otro)(zonaTexto), 450),
-        campos_faltantes: camposFaltantes.slice(0, 6)
+        instrucciones_inmediatas: limitarInstrucciones(instruccionesInmediatas, 260),
+        campos_faltantes: camposFaltantes.map((c) => truncar(c, 50)).slice(0, 2)
     };
 }
 
@@ -1722,6 +1902,7 @@ function esCasoSeguridad(textoNorm = '') {
 /**
  * Post-procesamiento determinista obligatorio del lado servidor.
  * Garantiza reglas de privacidad (Zero-PII), anonimato forzado en acoso/género,
+ * emergencias médicas (caídas/lesiones/desmayos en aulas o laboratorios),
  * canalización correcta de Soporte TI / Aulas y barreras de accesibilidad en Edificio E.
  */
 function aplicarReglasNegocioAutocompletar(base, {
@@ -1756,47 +1937,60 @@ function aplicarReglasNegocioAutocompletar(base, {
         .map((c) => {
             const s = sanitizarDatosPersonales(String(c || ''));
             if (s.piiSanitizada) piiSanitizada = true;
-            return truncar(s.textoSanitizado, 120);
+            return truncar(s.textoSanitizado, 50);
         })
-        .filter((c) => c.length >= 2);
+        .filter((c) => c.length >= 2)
+        .slice(0, 2);
 
-    let categoria = CATEGORIAS_AUTOCOMPLETE.includes(base.categoria) ? base.categoria : 'otro';
+    const categoriaBase = CATEGORIAS_AUTOCOMPLETE.includes(base.categoria) ? base.categoria : 'otro';
+    let categoria = categoriaBase;
     let edificioZona = ZONAS_UVM_MERIDA.includes(base.edificio_zona) ? base.edificio_zona : 'Por confirmar';
     let nivelUrgencia = Math.min(5, Math.max(1, Math.round(Number(base.nivel_urgencia) || 2)));
     let esBarrera = Boolean(base.es_barrera_accesibilidad);
     let areaResponsable = AREAS_UVM_MERIDA.includes(base.area_responsable) ? base.area_responsable : 'Seguridad Campus';
     let modalidad = MODALIDADES_REPORTE.includes(base.modalidad_recomendada) ? base.modalidad_recomendada : 'con_seguimiento';
     let justificacion = justSan.textoSanitizado || loc.followUpGeneralJustif;
-    let instrucciones = instrSan.textoSanitizado || loc.instr.otro(edificioZona);
     let titulo = titSan.textoSanitizado || loc.titles[categoria] || loc.titles.otro;
-    let descripcionLimpia = descSan.textoSanitizado || (textoSanitizado || loc.descFallback(edificioZona));
-    let altText = tieneImagen ? (altSan.textoSanitizado || loc.altFallback(edificioZona)) : '';
-    let anonimatoForzado = false;
 
     // 2. Refuerzo de zona exacta UVM Mérida si la heurística detectó zona explícita
     if (edificioZona === 'Por confirmar' && zonaHeuristica !== 'Por confirmar') {
         edificioZona = zonaHeuristica;
     }
 
-    // 3. Regla obligatoria: Acoso / violencia de género / hostigamiento -> ANONIMATO FORZADO
+    const zonaTexto = edificioZona === 'Por confirmar'
+        ? (idioma === 'en' ? 'the campus' : (idioma === 'yua' ? 'najil xook' : 'el campus'))
+        : edificioZona;
+
+    let instrucciones = instrSan.textoSanitizado || loc.instr.otro(zonaTexto);
+    let descripcionLimpia = descSan.textoSanitizado || (textoSanitizado || loc.descFallback(zonaTexto));
+    let altText = tieneImagen ? (altSan.textoSanitizado || loc.altFallback(zonaTexto)) : '';
+    let anonimatoForzado = false;
+
+    // 3. Reglas de negocio deterministas (acoso -> médica -> accesibilidad -> soporte aula)
     if (categoria === 'acoso_convivencia' || esCasoAcoso(textoNorm)) {
         categoria = 'acoso_convivencia';
         modalidad = 'anonimo';
         areaResponsable = 'Bienestar Estudiantil y Género';
         anonimatoForzado = true;
         nivelUrgencia = Math.max(nivelUrgencia, 4);
-        if (!justificacion || !justificacion.toLowerCase().includes('anón') && !justificacion.toLowerCase().includes('anon')) {
+        if (!justificacion || (!justificacion.toLowerCase().includes('anón') && !justificacion.toLowerCase().includes('anon'))) {
             justificacion = loc.anonForcedJustif;
         }
-        if (!instrucciones || instrucciones.length < 15) {
-            instrucciones = loc.anonForcedInstr;
+        if (!instrucciones || instrucciones.length < 15 || categoriaBase !== 'acoso_convivencia') {
+            instrucciones = loc.instr.acoso_convivencia(zonaTexto);
+        }
+    } else if (categoria === 'emergencia_medica' || esCasoMedico(textoNorm)) {
+        categoria = 'emergencia_medica';
+        areaResponsable = 'Enfermería';
+        esBarrera = esBarrera || esCasoAccesibilidad(textoNorm);
+        nivelUrgencia = Math.max(nivelUrgencia, esCasoMedicoCritico(textoNorm) ? 5 : 4);
+        if (categoriaBase !== 'emergencia_medica') {
+            titulo = loc.titles.emergencia_medica;
+            instrucciones = loc.instr.emergencia_medica(zonaTexto);
         }
     } else if (esCasoAccesibilidad(textoNorm) || categoria === 'accesibilidad') {
-        // 4. Regla obligatoria: Barrera física / rampa bloqueada / elevador (especialmente Edificio E)
         esBarrera = true;
-        if (categoria !== 'emergencia_medica') {
-            categoria = 'accesibilidad';
-        }
+        categoria = 'accesibilidad';
         if (
             (zonaHeuristica === 'Edificio E - Fisioterapia (PB)' || zonaHeuristica === 'Edificio E - Centro de Cómputo (PA)') &&
             edificioZona !== zonaHeuristica
@@ -1807,11 +2001,10 @@ function aplicarReglasNegocioAutocompletar(base, {
             areaResponsable = 'Mantenimiento e Infraestructura';
         }
         nivelUrgencia = Math.max(nivelUrgencia, 3);
-        if (!instrucciones || instrucciones.length < 15) {
-            instrucciones = loc.instr.accesibilidad(edificioZona);
+        if (!instrucciones || instrucciones.length < 15 || categoriaBase !== 'accesibilidad') {
+            instrucciones = loc.instr.accesibilidad(zonaTexto);
         }
-    } else if (esCasoSoporteAula(textoNorm) && categoria !== 'emergencia_medica') {
-        // 5. Regla obligatoria: Falla de proyector / equipo audiovisual / red / PC en aula -> Soporte TI / Aulas
+    } else if (esCasoSoporteAula(textoNorm)) {
         categoria = 'infraestructura_aula';
         areaResponsable = 'Soporte TI / Aulas';
         if (rol === 'docente') {
@@ -1820,14 +2013,20 @@ function aplicarReglasNegocioAutocompletar(base, {
                 justificacion = loc.followUpDocenteJustif;
             }
         }
-    } else if (categoria === 'emergencia_medica' || esCasoMedico(textoNorm)) {
-        categoria = 'emergencia_medica';
-        areaResponsable = 'Enfermería';
-        nivelUrgencia = Math.max(nivelUrgencia, esCasoMedicoCritico(textoNorm) ? 5 : 4);
+        if (categoriaBase !== 'infraestructura_aula') {
+            instrucciones = loc.instr.infraestructura_aula(zonaTexto);
+        }
+    }
+
+    // Bloquear instrucciones contradictorias de evacuación salvo incendio/fuego/humo/fuga/daño estructural
+    const mencionaEvacuacion = /(?:15\s*m(?:etros?|eters?)?|evacu(?:a|e|ar|ate)|naachkunsaba)/i.test(instrucciones);
+    const esEmergenciaEvacuable = categoria === 'infraestructura_aula' && contieneAlguna(textoNorm, KEYWORDS_EVACUACION_INFRA);
+    if (mencionaEvacuacion && !esEmergenciaEvacuable) {
+        instrucciones = (loc.instr[categoria] || loc.instr.otro)(zonaTexto);
     }
 
     if (edificioZona === 'Por confirmar' && camposFaltantesLimpios.length === 0) {
-        camposFaltantesLimpios.push(loc.missingZone);
+        camposFaltantesLimpios.push(truncar(loc.missingZone, 50));
     }
 
     return AutocompletarIncidenteSchema.parse({
@@ -1841,8 +2040,8 @@ function aplicarReglasNegocioAutocompletar(base, {
         justificacion_modalidad: truncar(justificacion, 260),
         descripcion_limpia: truncar(descripcionLimpia, 600),
         alt_text_imagen: truncar(altText, 300),
-        instrucciones_inmediatas: truncar(instrucciones, 450),
-        campos_faltantes: camposFaltantesLimpios.slice(0, 6),
+        instrucciones_inmediatas: limitarInstrucciones(instrucciones, 260),
+        campos_faltantes: camposFaltantesLimpios.slice(0, 2),
         pii_sanitizada: piiSanitizada,
         anonimato_forzado: anonimatoForzado,
         fuente: fuente === 'ia' ? 'ia' : 'local'
@@ -1859,11 +2058,13 @@ const SYSTEM_INSTRUCTION_AUTOCOMPLETE = [
     'Reglas estrictas:',
     '1. TODOS los campos de texto libre (titulo, justificacion_modalidad, descripcion_limpia, alt_text_imagen, instrucciones_inmediatas, campos_faltantes) DEBEN estar en el idioma solicitado: "es" (español claro), "en" (inglés) o "yua" (maya yucateco respetuoso).',
     '2. NUNCA incluyas teléfonos, correos electrónicos, matrículas, placas vehiculares ni nombres personales en ningún campo; usa "[DATO PROTEGIDO]" si es indispensable referir un dato omitido.',
-    '3. Si el caso involucra acoso, hostigamiento, discriminación o violencia de género: categoria="acoso_convivencia", modalidad_recomendada="anonimo", area_responsable="Bienestar Estudiantil y Género".',
-    '4. Si es falla de proyector, equipo audiovisual, red Wi-Fi o computadora en aula: categoria="infraestructura_aula", area_responsable="Soporte TI / Aulas".',
-    '5. Si involucra rampa bloqueada, elevador, silla de ruedas o barrera física/sensorial: categoria="accesibilidad", es_barrera_accesibilidad=true, y da instrucciones inmediatas seguras.',
-    '6. Si se adjunta una imagen, genera un alt_text_imagen objetivo estilo WCAG AAA (sin datos personales) describiendo lo visible; si NO hay imagen, devuelve alt_text_imagen="".',
-    '7. Responde exclusivamente en JSON conforme al esquema.'
+    '3. Si el caso involucra acoso, hostigamiento, discriminación o violencia de género: categoria="acoso_convivencia", modalidad_recomendada="anonimo", area_responsable="Bienestar Estudiantil y Género", con resguardo empático y SIN evacuación.',
+    '4. Si es caída de persona, lesión, golpe, desmayo, sangrado, quemadura o emergencia médica en cualquier laboratorio o aula (ej. "Una persona se cayó en el Laboratorio de Gastronomía"): categoria="emergencia_medica", area_responsable="Enfermería", edificio_zona correspondiente (ej. "Edificio D - Lab. Gastronomía") e instrucciones médicas breves (NUNCA evacuación).',
+    '5. Si es falla de proyector, equipo audiovisual, red Wi-Fi o computadora en aula: categoria="infraestructura_aula", area_responsable="Soporte TI / Aulas", SIN evacuación de 15 metros (reserva evacuación de 15m únicamente para incendio/fuego/humo/fuga grave/daño estructural).',
+    '6. Si involucra rampa bloqueada, elevador, silla de ruedas o barrera física/sensorial: categoria="accesibilidad", es_barrera_accesibilidad=true, y da instrucciones inmediatas seguras.',
+    '7. Limita instrucciones_inmediatas a 2-3 oraciones claras y concisas (<=260 caracteres) y campos_faltantes a máximo 2 puntos muy breves (<=50 caracteres cada uno).',
+    '8. Si se adjunta una imagen, genera un alt_text_imagen objetivo estilo WCAG AAA (sin datos personales) describiendo lo visible; si NO hay imagen, devuelve alt_text_imagen="".',
+    '9. Responde exclusivamente en JSON conforme al esquema.'
 ].join('\n');
 
 /**
@@ -2107,6 +2308,8 @@ module.exports = {
     AutocompletarIncidenteSchema,
     redactarPII,
     sanitizarDatosPersonales,
+    limitarInstrucciones,
+    contieneRiesgoEvacuacion,
     analizarIncidente,
     generarAnalisisFallback,
     generarDiagnosticoCampus,
