@@ -114,7 +114,9 @@ class AppStrings {
       'web_apk_subtitle':
           'Descarga el instalador APK para acceso rápido y dictado nativo.',
       'web_apk_btn': 'Descargar APK',
-      'web_apk_copied': 'Enlace de descarga copiado',
+      'web_apk_qr_btn': 'Ver QR',
+      'web_apk_qr_title': 'Escanea para descargar APK',
+      'web_apk_qr_hint': 'Apunta la cámara de tu teléfono Android al código QR.',
     },
     'en': {
       'lang_screen_title': 'Choose your language',
@@ -208,7 +210,9 @@ class AppStrings {
       'web_apk_subtitle':
           'Download the APK installer for quick access and native voice.',
       'web_apk_btn': 'Download APK',
-      'web_apk_copied': 'Download link copied',
+      'web_apk_qr_btn': 'View QR',
+      'web_apk_qr_title': 'Scan to download APK',
+      'web_apk_qr_hint': 'Point your Android phone camera at the QR code.',
     },
     'yua': {
       'lang_screen_title': "Yéey a t'aan",
@@ -299,9 +303,12 @@ class AppStrings {
       'confirm_polling_fallback':
           "Áantaj IA xáanchaj; táan u ye'esik u tsolil áantaj.",
       'web_apk_title': "Yaan App utia'al Android",
-      'web_apk_subtitle': "Éems le APK utia'al u séeb meyaj.",
+      'web_apk_subtitle':
+          "Éems le instalador APK utia'al u séeb meyaj yéetel t'aan.",
       'web_apk_btn': 'Éems APK',
-      'web_apk_copied': 'Enlace copiado',
+      'web_apk_qr_btn': 'Il QR',
+      'web_apk_qr_title': "Escaneart utia'al a éemsik APK",
+      'web_apk_qr_hint': "Ts'áa u cámara a celular Android ti' le código QR.",
     },
   };
 

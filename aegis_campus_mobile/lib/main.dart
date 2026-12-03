@@ -11,6 +11,8 @@ import 'accessibility_theme.dart';
 import 'guia_asistente_screen.dart';
 import 'l10n/app_language.dart';
 import 'language_selection_screen.dart';
+import 'web_download_stub.dart'
+    if (dart.library.js_interop) 'web_download_web.dart';
 
 /// URL base del servidor Aegis Campus Web (configurable vía --dart-define=API_BASE_URL=...)
 const String kBaseUrl = String.fromEnvironment(
@@ -1341,57 +1343,137 @@ class _ReportarEmergenciaScreenState extends State<ReportarEmergenciaScreen> {
               color: cs.onSurfaceVariant,
             ),
           ),
-          const SizedBox(height: 10),
-          SelectableText(
-            apkUrl,
-            style: TextStyle(
-              fontSize: 11,
-              color: cs.primary,
-              decoration: TextDecoration.underline,
-            ),
-          ),
-          const SizedBox(height: 10),
-          ConstrainedBox(
-            constraints: const BoxConstraints(
-              minWidth: double.infinity,
-              minHeight: 48,
-            ),
-            child: OutlinedButton.icon(
-              onPressed: () async {
-                final messenger = ScaffoldMessenger.of(context);
-                await Clipboard.setData(const ClipboardData(text: apkUrl));
-                if (!mounted) return;
-                messenger.showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      '${AppStrings.t(lang, 'web_apk_copied')}: $apkUrl',
-                    ),
-                    behavior: SnackBarBehavior.floating,
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: () => openExternalUrl(apkUrl),
+                  icon: const ExcludeSemantics(
+                    child: Icon(Icons.download_rounded, size: 18),
                   ),
-                );
-              },
-              icon: ExcludeSemantics(
-                child: Icon(Icons.download_rounded, color: cs.primary),
-              ),
-              label: Text(
-                AppStrings.t(lang, 'web_apk_btn'),
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  color: cs.onSurface,
+                  label: Text(
+                    AppStrings.t(lang, 'web_apk_btn'),
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: cs.primary,
+                    foregroundColor: cs.onPrimary,
+                    minimumSize: const Size(0, 48),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
                 ),
               ),
-              style: OutlinedButton.styleFrom(
-                minimumSize: const Size(double.infinity, 48),
-                side: BorderSide(
-                  color: cs.outline,
-                  width: isHighContrast ? 2.0 : 1.2,
+              const SizedBox(width: 10),
+              OutlinedButton.icon(
+                onPressed: () => _mostrarDialogoQrApk(context, apkUrl, lang),
+                icon: ExcludeSemantics(
+                  child: Icon(
+                    Icons.qr_code_2_rounded,
+                    size: 18,
+                    color: cs.primary,
+                  ),
                 ),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
+                label: Text(
+                  AppStrings.t(lang, 'web_apk_qr_btn'),
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: cs.onSurface,
+                  ),
+                ),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 48),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 12,
+                  ),
+                  side: BorderSide(
+                    color: cs.outline,
+                    width: isHighContrast ? 2.0 : 1.2,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _mostrarDialogoQrApk(
+    BuildContext context,
+    String apkUrl,
+    String lang,
+  ) {
+    final cs = Theme.of(context).colorScheme;
+    final qrUrl =
+        'https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${Uri.encodeComponent(apkUrl)}';
+
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: cs.surface,
+        title: Text(
+          AppStrings.t(lang, 'web_apk_qr_title'),
+          style: TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.w700,
+            color: cs.onSurface,
+          ),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: cs.outlineVariant),
+              ),
+              child: Image.network(
+                qrUrl,
+                width: 200,
+                height: 200,
+                fit: BoxFit.contain,
+                semanticLabel: AppStrings.t(lang, 'web_apk_qr_title'),
+                errorBuilder: (_, _, _) => const SizedBox(
+                  width: 200,
+                  height: 200,
+                  child: Center(
+                    child: Icon(Icons.qr_code_2_rounded, size: 64),
+                  ),
                 ),
               ),
             ),
+            const SizedBox(height: 12),
+            Text(
+              AppStrings.t(lang, 'web_apk_qr_hint'),
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 12,
+                color: cs.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text(AppStrings.t(lang, 'close_tooltip')),
           ),
         ],
       ),
