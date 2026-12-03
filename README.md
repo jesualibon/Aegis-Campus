@@ -8,8 +8,8 @@ Aegis Campus es una plataforma híbrida (Web/PWA + App Móvil Android) impulsada
 
 ## Enlaces de Demostración en Vivo
 
-* **Aplicación Web / PWA (Render):** [https://aegis-campus-producci-n.onrender.com](https://aegis-campus-producci-n.onrender.com)
-* **Descarga directa de App Android (APK Release):** [Descargar `aegis-campus.apk`](https://aegis-campus-producci-n.onrender.com/downloads/aegis-campus.apk)
+* **Aplicación Web / PWA (Render):** [https://aegis-campus.onrender.com](https://aegis-campus.onrender.com)
+* **Descarga directa de App Android (APK Release):** [Descargar `aegis-campus.apk`](https://aegis-campus.onrender.com/downloads/aegis-campus.apk)
   *(También disponible escaneando el código QR directamente en la página principal de la web).*
 
 ---

@@ -14,6 +14,8 @@ const MODELOS_GEMINI = ENV_GEMINI_MODEL
 const GEMINI_MODEL = MODELOS_GEMINI[0];
 const TRIAJE_TIMEOUT_MS = 6000;
 const DIAGNOSTICO_TIMEOUT_MS = 8000;
+const TRANSCRIPCION_TIMEOUT_MS = 12000;
+const AUTOCOMPLETE_TIMEOUT_MS = 10000;
 
 const CATEGORIAS_IA = ['Médica', 'Seguridad', 'Infraestructura', 'Accesibilidad'];
 const NIVELES_RIESGO = ['BAJO', 'MODERADO', 'ALTO', 'CRÍTICO'];
@@ -23,6 +25,45 @@ const AREAS_RESPONSABLES = [
     'Servicio Médico',
     'Inclusión y Accesibilidad'
 ];
+
+const CATEGORIAS_AUTOCOMPLETE = [
+    'accesibilidad',
+    'infraestructura_aula',
+    'emergencia_medica',
+    'seguridad',
+    'acoso_convivencia',
+    'otro'
+];
+
+const ZONAS_UVM_MERIDA = [
+    'Edificio E - Fisioterapia (PB)',
+    'Edificio E - Centro de Cómputo (PA)',
+    'Edificio D - Lab. Gastronomía',
+    'Edificio B - Biblioteca / CAE',
+    'Edificio I - Taller de Diseño',
+    'Edificio H - Aulas y Cubículos',
+    'Zona 1 - Alberca (PB)',
+    'Zona 1 - Gimnasio (PA)',
+    'Zona 2 - Campo Deportivo',
+    'Zona 3 - Cancha de Usos Múltiples',
+    'Estacionamiento Norte (Círculo - Campo)',
+    'Estacionamiento Central (Triángulo - Edificios)',
+    'Estacionamiento Sur-Oeste (Cuadrado - Diseño)',
+    'Por confirmar'
+];
+
+const AREAS_UVM_MERIDA = [
+    'Enfermería',
+    'Seguridad Campus',
+    'Mantenimiento e Infraestructura',
+    'Soporte TI / Aulas',
+    'Bienestar Estudiantil y Género',
+    'Servicios Escolares'
+];
+
+const MODALIDADES_REPORTE = ['anonimo', 'con_seguimiento'];
+const ROLES_AUTOCOMPLETE = ['estudiante', 'docente', 'administrativo', 'visitante'];
+const MIME_IMAGEN_PERMITIDOS = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
 // =========================================================================
 // 1. ESQUEMAS ESTRICTOS ZOD (CONTRATO JSONB Y ANALÍTICA PREDICTIVA)
@@ -67,6 +108,27 @@ const OrientacionUsuarioSchema = z.object({
     explicacion_clara: z.string().trim().min(10).max(500),
     pasos: z.array(z.string().trim().min(5).max(200)).min(2).max(5),
     recurso_canalizacion: z.string().trim().min(5).max(200)
+}).strict();
+
+const AutocompletarIaRawSchema = z.object({
+    titulo: z.string().trim().min(3).max(120),
+    categoria: z.enum(CATEGORIAS_AUTOCOMPLETE),
+    edificio_zona: z.enum(ZONAS_UVM_MERIDA),
+    nivel_urgencia: z.number().int().min(1).max(5),
+    es_barrera_accesibilidad: z.boolean(),
+    area_responsable: z.enum(AREAS_UVM_MERIDA),
+    modalidad_recomendada: z.enum(MODALIDADES_REPORTE),
+    justificacion_modalidad: z.string().trim().min(5).max(260),
+    descripcion_limpia: z.string().trim().min(5).max(600),
+    alt_text_imagen: z.string().trim().max(300),
+    instrucciones_inmediatas: z.string().trim().min(10).max(450),
+    campos_faltantes: z.array(z.string().trim().min(2).max(120)).max(6)
+}).strict();
+
+const AutocompletarIncidenteSchema = AutocompletarIaRawSchema.extend({
+    pii_sanitizada: z.boolean(),
+    anonimato_forzado: z.boolean(),
+    fuente: z.enum(['ia', 'local'])
 }).strict();
 
 // =========================================================================
@@ -192,6 +254,79 @@ const ORIENTACION_RESPONSE_SCHEMA = {
     required: ['explicacion_clara', 'pasos', 'recurso_canalizacion']
 };
 
+const AUTOCOMPLETE_RESPONSE_SCHEMA = {
+    type: Type.OBJECT,
+    properties: {
+        titulo: {
+            type: Type.STRING,
+            description: 'Título corto y claro del incidente en el idioma solicitado (3 a 120 caracteres), sin datos personales.'
+        },
+        categoria: {
+            type: Type.STRING,
+            enum: CATEGORIAS_AUTOCOMPLETE,
+            description: 'Categoría exacta del incidente.'
+        },
+        edificio_zona: {
+            type: Type.STRING,
+            enum: ZONAS_UVM_MERIDA,
+            description: 'Zona exacta de UVM Campus Mérida o "Por confirmar" si no se especifica.'
+        },
+        nivel_urgencia: {
+            type: Type.INTEGER,
+            description: 'Nivel numérico entero de urgencia de 1 (bajo) a 5 (crítico vital).'
+        },
+        es_barrera_accesibilidad: {
+            type: Type.BOOLEAN,
+            description: 'true si el incidente involucra una barrera física, sensorial o de movilidad (ODS 10/11).'
+        },
+        area_responsable: {
+            type: Type.STRING,
+            enum: AREAS_UVM_MERIDA,
+            description: 'Área oficial responsable en UVM Campus Mérida.'
+        },
+        modalidad_recomendada: {
+            type: Type.STRING,
+            enum: MODALIDADES_REPORTE,
+            description: 'Modalidad recomendada: "anonimo" o "con_seguimiento".'
+        },
+        justificacion_modalidad: {
+            type: Type.STRING,
+            description: 'Explicación breve en el idioma solicitado de por qué se recomienda esa modalidad.'
+        },
+        descripcion_limpia: {
+            type: Type.STRING,
+            description: 'Descripción profesional, clara y sin datos personales (PII) en el idioma solicitado.'
+        },
+        alt_text_imagen: {
+            type: Type.STRING,
+            description: 'Texto alternativo accesible WCAG AAA describiendo la imagen adjunta sin PII en el idioma solicitado, o "" si no se adjuntó foto.'
+        },
+        instrucciones_inmediatas: {
+            type: Type.STRING,
+            description: 'Instrucciones claras, seguras y accionables en el idioma solicitado.'
+        },
+        campos_faltantes: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: 'Lista de datos útiles faltantes en el idioma solicitado (arreglo vacío si no falta nada).'
+        }
+    },
+    required: [
+        'titulo',
+        'categoria',
+        'edificio_zona',
+        'nivel_urgencia',
+        'es_barrera_accesibilidad',
+        'area_responsable',
+        'modalidad_recomendada',
+        'justificacion_modalidad',
+        'descripcion_limpia',
+        'alt_text_imagen',
+        'instrucciones_inmediatas',
+        'campos_faltantes'
+    ]
+};
+
 // =========================================================================
 // 3. CLIENTE GEMINI RESILIENTE Y UTILIDADES DE PRIVACIDAD
 // =========================================================================
@@ -228,6 +363,75 @@ function redactarPII(texto = '') {
         .replace(/\s+/g, ' ')
         .trim()
         .slice(0, 500);
+}
+
+/**
+ * Detecta y reemplaza PII (teléfonos MX/internacionales, correos electrónicos y matrículas)
+ * por '[DATO PROTEGIDO]', devolviendo { textoSanitizado, piiSanitizada }.
+ */
+function sanitizarDatosPersonales(texto = '') {
+    if (typeof texto !== 'string' || !texto) {
+        return { textoSanitizado: '', piiSanitizada: false };
+    }
+
+    let piiSanitizada = false;
+    let resultado = texto;
+
+    // 1. Correos electrónicos
+    resultado = resultado.replace(
+        /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g,
+        () => {
+            piiSanitizada = true;
+            return '[DATO PROTEGIDO]';
+        }
+    );
+
+    // 2. Matrículas con etiqueta explícita (ej. "matrícula 12345678", "matricula: A01234567")
+    resultado = resultado.replace(
+        /(\bmatr[ií]cula\b\s*(?:(?:es|no\.?|n[uú]m\.?|#)\s*)?[:#-]?\s*)([A-Za-z]{0,4}\d[\dA-Za-z-]{4,14}\b)/gi,
+        (match, prefijo, valor) => {
+            const digitos = valor.replace(/\D/g, '');
+            if (digitos.length >= 5) {
+                piiSanitizada = true;
+                return `${prefijo}[DATO PROTEGIDO]`;
+            }
+            return match;
+        }
+    );
+
+    // 3. Matrículas con prefijo A0... (ej. A01234567)
+    resultado = resultado.replace(
+        /\b[Aa]0\d{5,10}\b/g,
+        () => {
+            piiSanitizada = true;
+            return '[DATO PROTEGIDO]';
+        }
+    );
+
+    // 4. Teléfonos MX / internacionales (10 a 15 dígitos con prefijos +, 00, paréntesis, guiones, espacios o puntos)
+    resultado = resultado.replace(
+        /(?:\+|00)\d{1,3}(?:[\s.-]?\(?\d{1,4}\)?){2,5}\b|(?:\(\d{2,4}\)[\s.-]?|\d{2,4}[\s.-])(?:\(?\d{2,4}\)?[\s.-]?){1,4}\d{2,4}\b/g,
+        (match) => {
+            const digitos = match.replace(/\D/g, '');
+            if (digitos.length >= 10 && digitos.length <= 15) {
+                piiSanitizada = true;
+                return '[DATO PROTEGIDO]';
+            }
+            return match;
+        }
+    );
+
+    // 5. Números continuos de 8 a 12 dígitos (matrículas numéricas o teléfonos sin separadores)
+    resultado = resultado.replace(
+        /\b\d{8,12}\b/g,
+        () => {
+            piiSanitizada = true;
+            return '[DATO PROTEGIDO]';
+        }
+    );
+
+    const textoSanitizado = resultado.replace(/[ \t]+/g, ' ').trim();
+    return { textoSanitizado, piiSanitizada };
 }
 
 function normalizarTexto(texto = '') {
@@ -386,7 +590,7 @@ function contieneAlguna(textoNormalizado, lista) {
     return lista.some((kw) => textoNormalizado.includes(kw));
 }
 
-function generarAnalisisFallback({ tipo_emergencia = '', severidad = 'MEDIA', zona_id = 'Campus UVM Mérida', descripcion = '' } = {}) {
+function generarAnalisisFallback({ tipo_emergencia = '', severidad = 'MEDIA', zona_id = 'Campus UVM Mérida', descripcion = '', es_barrera_accesibilidad = false } = {}) {
     const zona = truncar(zona_id || 'Campus UVM Mérida', 80);
     const tipoNorm = normalizarTexto(tipo_emergencia);
     const sevNorm = String(severidad || 'MEDIA').toUpperCase().trim();
@@ -396,6 +600,7 @@ function generarAnalisisFallback({ tipo_emergencia = '', severidad = 'MEDIA', zo
     let nivelUrgencia = sevNorm === 'ALTA' ? 4 : sevNorm === 'BAJA' ? 2 : 3;
 
     const esBarrera =
+        Boolean(es_barrera_accesibilidad) ||
         tipoNorm === 'accesibilidad' ||
         contieneAlguna(descNorm, KEYWORDS_ACCESIBILIDAD);
 
@@ -407,14 +612,14 @@ function generarAnalisisFallback({ tipo_emergencia = '', severidad = 'MEDIA', zo
     } else if (contieneAlguna(descNorm, KEYWORDS_INCENDIO_CRITICO)) {
         categoriaSugerida = 'Infraestructura';
         nivelUrgencia = 5;
-    } else if (contieneAlguna(descNorm, KEYWORDS_SEGURIDAD_CRITICA)) {
+    } else if (tipoNorm === 'acoso_convivencia' || contieneAlguna(descNorm, KEYWORDS_SEGURIDAD_CRITICA)) {
         categoriaSugerida = 'Seguridad';
         nivelUrgencia = Math.max(nivelUrgencia, 4);
     } else if (esBarrera) {
-        categoriaSugerida = tipoNorm === 'medica' ? 'Médica' : 'Accesibilidad';
-    } else if (contieneAlguna(descNorm, KEYWORDS_INFRAESTRUCTURA)) {
+        categoriaSugerida = (tipoNorm === 'medica' || tipoNorm === 'emergencia_medica') ? 'Médica' : 'Accesibilidad';
+    } else if (tipoNorm === 'infraestructura_aula' || contieneAlguna(descNorm, KEYWORDS_INFRAESTRUCTURA)) {
         categoriaSugerida = 'Infraestructura';
-    } else if (tipoNorm === 'medica') {
+    } else if (tipoNorm === 'medica' || tipoNorm === 'emergencia_medica') {
         categoriaSugerida = 'Médica';
     } else if (tipoNorm === 'incendio') {
         categoriaSugerida = 'Infraestructura';
@@ -819,156 +1024,243 @@ function generarOrientacionFallback(pregunta = '', perfil = {}) {
     const norm = normalizarTexto(pregunta);
 
     let tema = 'general';
-    if (norm.includes('beca') || norm.includes('colegiatura') || norm.includes('pago') || norm.includes('descuento') || norm.includes('scholarship')) {
-        tema = 'becas';
-    } else if (norm.includes('seguro') || norm.includes('medico') || norm.includes('doctor') || norm.includes('enfermer') || norm.includes('imss') || norm.includes('salud') || norm.includes('health')) {
-        tema = 'salud';
-    } else if (norm.includes('rampa') || norm.includes('silla') || norm.includes('accesib') || norm.includes('discap') || norm.includes('elevador') || norm.includes('inclusion') || norm.includes('braille')) {
-        tema = 'accesibilidad';
-    } else if (norm.includes('derecho') || norm.includes('acoso') || norm.includes('queja') || norm.includes('discrimin') || norm.includes('apoyo')) {
+    if (norm.includes('acoso') || norm.includes('hostig') || norm.includes('genero') || norm.includes('discrimin') || norm.includes('violencia') || norm.includes('derecho') || norm.includes('queja') || norm.includes('harass') || norm.includes('bullying') || norm.includes('p\'ekbail')) {
         tema = 'derechos';
+    } else if (norm.includes('proyector') || norm.includes('hdmi') || norm.includes('wifi') || norm.includes('wi-fi') || norm.includes('internet') || norm.includes('computo') || norm.includes('computadora') || norm.includes('audio') || norm.includes('soporte ti') || norm.includes('projector')) {
+        tema = 'soporte_ti';
+    } else if (norm.includes('seguro') || norm.includes('medico') || norm.includes('doctor') || norm.includes('enfermer') || norm.includes('imss') || norm.includes('salud') || norm.includes('accidente') || norm.includes('health') || norm.includes('nurse')) {
+        tema = 'salud';
+    } else if (norm.includes('rampa') || norm.includes('silla') || norm.includes('accesib') || norm.includes('discap') || norm.includes('elevador') || norm.includes('inclusion') || norm.includes('braille') || norm.includes('wheelchair') || norm.includes('ramp')) {
+        tema = 'accesibilidad';
+    } else if (norm.includes('beca') || norm.includes('colegiatura') || norm.includes('pago') || norm.includes('descuento') || norm.includes('constancia') || norm.includes('credencial') || norm.includes('servicios escolares') || norm.includes('cae') || norm.includes('scholarship')) {
+        tema = 'becas';
+    } else if (norm.includes('clima') || norm.includes('aire acondicionado') || norm.includes('luz') || norm.includes('fuga') || norm.includes('bano') || norm.includes('mantenimiento') || norm.includes('infraestructura') || norm.includes('maintenance')) {
+        tema = 'mantenimiento';
+    } else if (norm.includes('seguridad') || norm.includes('vigilancia') || norm.includes('estacionamiento') || norm.includes('robo') || norm.includes('objeto perdido') || norm.includes('extravie') || norm.includes('security') || norm.includes('parking')) {
+        tema = 'seguridad';
     }
 
     const plantillas = {
         es: {
             becas: {
-                explicacion_clara: 'Tienes derecho a solicitar becas académicas, socioeconómicas o prórrogas de pago. El equipo de Servicios Escolares y Finanzas Estudiantiles puede revisar tu caso sin costo.',
+                explicacion_clara: 'En UVM Campus Mérida puedes tramitar becas académicas o socioeconómicas, prórrogas, constancias y validación de Seguro Facultativo IMSS en Servicios Escolares / CAE (Edificio B).',
                 pasos: [
-                    'Reúne tu matrícula y un resumen breve de tu situación académica o económica.',
-                    'Acude a la ventanilla de Servicios Escolares o escribe desde tu correo institucional.',
-                    'Solicita el calendario vigente de renovación o beca socioeconómica.'
+                    'Ten a la mano tu matrícula institucional y un resumen breve de tu trámite o solicitud.',
+                    'Acude a Servicios Escolares / CAE en Edificio B o escribe desde tu correo institucional.',
+                    'Solicita el calendario vigente de renovación, prórrogas o becas socioeconómicas.'
                 ],
-                recurso_canalizacion: 'Servicios Escolares y Finanzas Estudiantiles (Edificio Administrativo / CAE).'
+                recurso_canalizacion: 'Servicios Escolares / CAE — Edificio B (Biblioteca / CAE).'
             },
             salud: {
-                explicacion_clara: 'Como estudiante cuentas con Servicio Médico gratuito dentro del campus y orientación para activar tu seguro facultativo del IMSS o póliza de accidentes.',
+                explicacion_clara: 'Cuentas con Enfermería gratuita dentro de UVM Campus Mérida para primeros auxilios y valoración inicial, además de orientación para activar tu Seguro Facultativo IMSS y pase de accidente escolar.',
                 pasos: [
-                    'Si tienes malestar físico o emergencia, acude de inmediato al Servicio Médico del campus.',
-                    'Ten a la mano tu número de matrícula o NSS para validar tu seguro facultativo.',
-                    'Para accidentes dentro del campus, solicita el pase médico de cobertura institucional.'
+                    'Si presentas malestar o accidente en el campus, acude o solicita apoyo inmediato a Enfermería.',
+                    'Ten a la mano tu matrícula y tu Número de Seguridad Social (NSS) para gestionar el Seguro Facultativo IMSS.',
+                    'Si requieres alta o actualización del Seguro Facultativo IMSS, acude a Servicios Escolares / CAE en Edificio B.'
                 ],
-                recurso_canalizacion: 'Servicio Médico Universitario y Coordinación de Bienestar Estudiantil.'
+                recurso_canalizacion: 'Enfermería del Campus y Servicios Escolares / CAE (Edificio B — Seguro Facultativo IMSS).'
             },
             accesibilidad: {
-                explicacion_clara: 'Tienes derecho a transitar y estudiar sin barreras físicas ni sensoriales. Puedes pedir ajustes razonables, apoyo de movilidad o reportar obstáculos en el campus.',
+                explicacion_clara: 'Tienes derecho a transitar y estudiar sin barreras físicas ni sensoriales. Puedes reportar rampas bloqueadas o elevadores dañados y solicitar ajustes razonables en el campus.',
                 pasos: [
-                    'Identifica el edificio o ruta donde necesitas apoyo o ajuste de accesibilidad.',
-                    'Reporta barreras físicas al instante en Aegis Campus eligiendo la categoría Accesibilidad.',
-                    'Solicita ajustes académicos o acompañamiento en el Centro de Atención Estudiantil (CAE).'
+                    'Reporta de inmediato cualquier rampa bloqueada, elevador fuera de servicio o barrera en Aegis Campus bajo Accesibilidad.',
+                    'Si un vehículo bloquea una rampa, Seguridad Campus acudirá a despejarla; daños físicos los atiende Mantenimiento e Infraestructura.',
+                    'Solicita ajustes razonables académicos o acompañamiento en Servicios Escolares / CAE (Edificio B).'
                 ],
-                recurso_canalizacion: 'Centro de Atención Estudiantil (CAE) — Área de Inclusión y Accesibilidad.'
+                recurso_canalizacion: 'Mantenimiento e Infraestructura, Seguridad Campus y CAE — Edificio B.'
             },
             derechos: {
-                explicacion_clara: 'Toda la comunidad universitaria tiene derecho a un trato digno, seguro y libre de discriminación. Existen canales confidenciales para recibir acompañamiento.',
+                explicacion_clara: 'Toda la comunidad de UVM Campus Mérida tiene derecho a un entorno seguro y libre de acoso, hostigamiento o discriminación. Puedes recibir atención confidencial y reportar de forma anónima.',
                 pasos: [
-                    'Describe lo ocurrido anotando fecha, lugar y personas involucradas si te sientes seguro.',
-                    'Acude a Bienestar Estudiantil o Defensoría de Derechos Universitarios.',
-                    'Solicita medidas de resguardo o canalización psicológica gratuita si lo necesitas.'
+                    'Si te sientes en riesgo ahora mismo, resguárdate en un espacio iluminado con personal y avisa a Seguridad Campus.',
+                    'Envía un reporte confidencial o anónimo en Aegis Campus eligiendo la categoría Acoso / Convivencia.',
+                    'Contacta a Bienestar Estudiantil y Género para activar el protocolo de resguardo y acompañamiento psicológico.'
                 ],
-                recurso_canalizacion: 'Bienestar Estudiantil y Defensoría / Comité de Convivencia Universitaria.'
+                recurso_canalizacion: 'Bienestar Estudiantil y Género (protocolo confidencial) y Seguridad Campus.'
+            },
+            soporte_ti: {
+                explicacion_clara: 'Las fallas de proyectores, pantallas, audio, computadoras o red Wi-Fi en salones y laboratorios se atienden directamente por Soporte TI / Aulas.',
+                pasos: [
+                    'No manipules cables eléctricos internos ni abras equipos dañados.',
+                    'Reporta la falla en Aegis Campus indicando edificio, número de aula y equipo afectado (categoría Infraestructura / Aula).',
+                    'Para soporte presencial en laboratorios de cómputo, acude al Edificio E - Centro de Cómputo (PA).'
+                ],
+                recurso_canalizacion: 'Soporte TI / Aulas — Edificio E - Centro de Cómputo (PA).'
+            },
+            mantenimiento: {
+                explicacion_clara: 'Fugas de agua, fallas eléctricas, iluminación, clima o daños físicos en edificios y áreas deportivas son atendidos por Mantenimiento e Infraestructura.',
+                pasos: [
+                    'Mantén distancia segura si hay cables expuestos, vidrios rotos o agua en el piso.',
+                    'Registra el incidente en Aegis Campus seleccionando el edificio exacto para agilizar la atención.',
+                    'Si existe riesgo inmediato para personas, notifica también a Seguridad Campus para acordonar el área.'
+                ],
+                recurso_canalizacion: 'Mantenimiento e Infraestructura y Seguridad Campus.'
+            },
+            seguridad: {
+                explicacion_clara: 'Seguridad Campus brinda vigilancia continua en edificios y estacionamientos (Norte, Central y Sur-Oeste), resguardo inmediato y atención a objetos extraviados.',
+                pasos: [
+                    'Acércate al guardia o caseta más cercana, o resguárdate en un edificio con personal.',
+                    'Envía un reporte en Aegis Campus indicando zona exacta (edificio o estacionamiento) y descripción breve.',
+                    'Para objetos extraviados o incidencias de acceso, consulta directamente en caseta de Seguridad Campus o CAE (Edificio B).'
+                ],
+                recurso_canalizacion: 'Seguridad Campus (vigilancia y accesos) — UVM Campus Mérida.'
             },
             general: {
-                explicacion_clara: 'En UVM Campus Mérida cuentas con acompañamiento gratuito para trámites escolares, becas, atención médica básica y apoyos de inclusión y accesibilidad.',
+                explicacion_clara: 'En UVM Campus Mérida cuentas con Enfermería, Seguridad Campus, Mantenimiento e Infraestructura, Soporte TI / Aulas, Bienestar Estudiantil y Género, y Servicios Escolares / CAE en Edificio B.',
                 pasos: [
-                    'Ten a la mano tu matrícula institucional o identificación vigente.',
-                    'Acércate al Centro de Atención Estudiantil (CAE) para recibir orientación directa.',
-                    'Si es una urgencia física o barrera de acceso, envía un reporte inmediato en Aegis Campus.'
+                    'Para becas, constancias, ajustes de accesibilidad o Seguro Facultativo IMSS, acude a Servicios Escolares / CAE en Edificio B.',
+                    'Para atención médica acude a Enfermería; para acoso o convivencia contacta a Bienestar Estudiantil y Género (también en modo anónimo).',
+                    'Para fallas en aulas, barreras físicas o seguridad, envía un reporte rápido en Aegis Campus.'
                 ],
-                recurso_canalizacion: 'Centro de Atención Estudiantil (CAE) — Edificio B.'
+                recurso_canalizacion: 'Servicios Escolares / CAE (Edificio B), Enfermería, Seguridad Campus y Bienestar Estudiantil y Género.'
             }
         },
         en: {
             becas: {
-                explicacion_clara: 'You can apply for academic or socioeconomic scholarships and payment extensions. Student Services can review your options confidentially.',
+                explicacion_clara: 'At UVM Campus Mérida you can request academic or socioeconomic scholarships, payment extensions, certificates, and IMSS Student Insurance enrollment at Student Services / CAE (Building B).',
                 pasos: [
-                    'Have your student ID and a brief summary of your request ready.',
-                    'Visit the Student Services desk or contact them via your institutional email.',
-                    'Ask for the current scholarship renewal or financial aid calendar.'
+                    'Keep your student ID and a brief summary of your request ready.',
+                    'Visit Student Services / CAE in Building B or write from your institutional email.',
+                    'Ask for the current scholarship renewal, payment extension, or financial aid schedule.'
                 ],
-                recurso_canalizacion: 'Student Services & Financial Aid Office (Building B / CAE).'
+                recurso_canalizacion: 'Servicios Escolares / CAE — Building B (Library / CAE).'
             },
             salud: {
-                explicacion_clara: 'Students have access to free on-campus Medical Service and guidance to activate student health insurance (IMSS) or accident coverage.',
+                explicacion_clara: 'Free on-campus Nursing (Enfermería) is available for first aid and initial assessment, plus guidance to activate your IMSS Student Insurance (Seguro Facultativo) and campus accident pass.',
                 pasos: [
-                    'If you feel unwell or have an urgent need, visit the Campus Medical Service right away.',
-                    'Keep your student ID or social security number (NSS) handy to verify coverage.',
-                    'Request an institutional accident pass if the incident happened on campus.'
+                    'If you feel unwell or suffer an injury on campus, go to or request Campus Nursing (Enfermería) immediately.',
+                    'Have your student ID and Social Security Number (NSS) ready to verify IMSS Student Insurance.',
+                    'To enroll or update IMSS coverage, visit Student Services / CAE in Building B.'
                 ],
-                recurso_canalizacion: 'Campus Medical Service & Student Wellbeing Office.'
+                recurso_canalizacion: 'Enfermería (Campus Nursing) & Servicios Escolares / CAE (Building B — IMSS Student Insurance).'
             },
             accesibilidad: {
-                explicacion_clara: 'You have the right to move and learn without physical or sensory barriers. You may request reasonable accommodations or report blocked routes.',
+                explicacion_clara: 'You have the right to move and learn without physical or sensory barriers. You can report blocked ramps or broken elevators and request reasonable accommodations.',
                 pasos: [
-                    'Note the building or route where you need accessibility support.',
-                    'Report physical obstacles immediately in Aegis Campus under Accessibility.',
-                    'Request academic accommodations at the Student Support Center (CAE).'
+                    'Report any blocked ramp, broken elevator, or physical barrier immediately in Aegis Campus under Accessibility.',
+                    'Security clears vehicles blocking ramps; Maintenance & Infrastructure handles structural repairs.',
+                    'Request academic accommodations or mobility support at Student Services / CAE (Building B).'
                 ],
-                recurso_canalizacion: 'Student Support Center (CAE) — Inclusion & Accessibility Desk.'
+                recurso_canalizacion: 'Mantenimiento e Infraestructura, Seguridad Campus & CAE — Building B.'
             },
             derechos: {
-                explicacion_clara: 'Every member of the university community has the right to respectful, safe treatment free from discrimination through confidential support channels.',
+                explicacion_clara: 'Everyone at UVM Campus Mérida has the right to a safe campus free from harassment, gender violence, or discrimination, with confidential support and anonymous reporting.',
                 pasos: [
-                    'Write down the date, place, and details of the situation when you feel safe.',
-                    'Contact Student Wellbeing or the University Ombuds Office.',
-                    'Request protective measures or free counseling support if needed.'
+                    'If you feel unsafe right now, move to a well-lit room with staff and alert Campus Security.',
+                    'Submit a confidential or anonymous report in Aegis Campus under Harassment / Coexistence.',
+                    'Contact Student Wellbeing & Gender (Bienestar Estudiantil y Género) for protective measures and counseling.'
                 ],
-                recurso_canalizacion: 'Student Wellbeing & University Rights Office.'
+                recurso_canalizacion: 'Bienestar Estudiantil y Género (confidential protocol) & Seguridad Campus.'
+            },
+            soporte_ti: {
+                explicacion_clara: 'Projector, screen, audio, computer, or Wi-Fi issues in classrooms and labs are handled directly by IT / Classroom Support (Soporte TI / Aulas).',
+                pasos: [
+                    'Do not handle internal power cables or open damaged devices.',
+                    'Submit a report in Aegis Campus specifying the building, room number, and affected equipment.',
+                    'For in-person computer lab assistance, go to Building E - Computing Center (Upper Floor).'
+                ],
+                recurso_canalizacion: 'Soporte TI / Aulas — Building E - Centro de Cómputo (PA).'
+            },
+            mantenimiento: {
+                explicacion_clara: 'Water leaks, power outages, lighting, AC, restroom, or facility issues across buildings and sports zones are handled by Maintenance & Infrastructure.',
+                pasos: [
+                    'Keep a safe distance from exposed wiring, broken glass, or standing water.',
+                    'Report the exact building or zone in Aegis Campus so technicians can respond quickly.',
+                    'If there is immediate danger to people, alert Campus Security to cordon off the area.'
+                ],
+                recurso_canalizacion: 'Mantenimiento e Infraestructura & Seguridad Campus.'
+            },
+            seguridad: {
+                explicacion_clara: 'Campus Security provides round-the-clock monitoring across buildings and parking lots (North, Central, South-West), immediate shelter, and lost-and-found assistance.',
+                pasos: [
+                    'Approach the nearest security guard or shelter inside a staffed building.',
+                    'Submit an alert in Aegis Campus specifying the exact building or parking lot.',
+                    'For lost items or access assistance, check the Campus Security booth or CAE (Building B).'
+                ],
+                recurso_canalizacion: 'Seguridad Campus — UVM Campus Mérida.'
             },
             general: {
-                explicacion_clara: 'At UVM Mérida you have free guidance for scholarships, health coverage, student rights, and accessibility accommodations.',
+                explicacion_clara: 'UVM Campus Mérida provides Nursing (Enfermería), Campus Security, Maintenance & Infrastructure, IT / Classroom Support, Student Wellbeing & Gender, and Student Services / CAE (Building B).',
                 pasos: [
-                    'Keep your student ID ready.',
-                    'Visit the Student Support Center (CAE) for direct step-by-step guidance.',
-                    'For urgent safety or access barriers, submit an alert in Aegis Campus.'
+                    'Visit Student Services / CAE (Building B) for scholarships, certificates, accessibility adjustments, or IMSS Student Insurance.',
+                    'Visit Enfermería for medical care, or Bienestar Estudiantil y Género for confidential harassment support.',
+                    'Use Aegis Campus to quickly report classroom tech issues, barriers, or urgent incidents.'
                 ],
-                recurso_canalizacion: 'Student Support Center (CAE) — Building B.'
+                recurso_canalizacion: 'Servicios Escolares / CAE (Building B), Enfermería, Seguridad Campus & Bienestar Estudiantil y Género.'
             }
         },
         yua: {
             becas: {
-                explicacion_clara: 'Yaan a páajtalil a k\'áatik áantajil beca wa u je\'elsik u bo\'olil xook. U najil Servicios Escolares ku páajtal u áantikech.',
+                explicacion_clara: 'Ti\' UVM Campus Mérida ku páajtal a k\'áatik beca, prórroga, ju\'uno\'ob xook yéetel Seguro Facultativo IMSS ti\' Servicios Escolares / CAE (Edificio B).',
                 pasos: [
                     'Ch\'a\' a matrícula yéetel a t\'aanil ba\'ax k\'a\'abéet tech.',
-                    'Xeen ti\' u kúuchil Servicios Escolares wa túuxt correo institucional.',
-                    'K\'áat ba\'ax k\'iinil ku je\'ebel u k\'a\'amal u ju\'unil beca.'
+                    'Xeen ti\' Servicios Escolares / CAE ti\' Edificio B wa túuxt correo institucional.',
+                    'K\'áat ba\'ax k\'iinil ku je\'ebel u k\'a\'amal u ju\'unil beca wa áantaj.'
                 ],
-                recurso_canalizacion: 'Servicios Escolares yéetel CAE (Edificio B).'
+                recurso_canalizacion: 'Servicios Escolares / CAE — Edificio B (Biblioteca / CAE).'
             },
             salud: {
-                explicacion_clara: 'Ichil najil xook yaan ts\'aak xma\' bo\'olil yéetel áantaj utia\'al a seguro médico facultativo.',
+                explicacion_clara: 'Ichil UVM Campus Mérida yaan Enfermería xma\' bo\'olil utia\'al yáax ts\'aak yéetel áantaj utia\'al a Seguro Facultativo IMSS.',
                 pasos: [
-                    'Wa k\'oja\'anech, xeen tu séeba\'anil ti\' Servicio Médico ichil najil xook.',
-                    'Ch\'a\' a matrícula wa a número NSS utia\'al u ila\'al a seguro.',
-                    'K\'áat u ju\'unil áantaj wa úuch tech loob ichil najil xook.'
+                    'Wa k\'oja\'anech wa úuch tech loob ichil najil xook, xeen tu séeba\'anil ti\' Enfermería.',
+                    'Ch\'a\' a matrícula yéetel a número NSS utia\'al u ila\'al a Seguro Facultativo IMSS.',
+                    'Utia\'al a ts\'áaik a k\'aaba\' ti\' Seguro Facultativo IMSS, xeen ti\' Servicios Escolares / CAE ti\' Edificio B.'
                 ],
-                recurso_canalizacion: 'Servicio Médico Universitario yéetel Bienestar Estudiantil.'
+                recurso_canalizacion: 'Enfermería yéetel Servicios Escolares / CAE (Edificio B — Seguro Facultativo IMSS).'
             },
             accesibilidad: {
-                explicacion_clara: 'Yaan a páajtalil a xíimbal yéetel a xook xma\' talamil. Ku páajtal a k\'áatik áantaj wa a wa\'alik tu\'ux k\'ala\'an bej.',
+                explicacion_clara: 'Yaan a páajtalil a xíimbal yéetel a xook xma\' talamil. Ku páajtal a wa\'alik tu\'ux k\'ala\'an rampa wa elevador yéetel a k\'áatik áantaj.',
                 pasos: [
-                    'Il ba\'ax najil wa bej k\'a\'abéet u yutskíinta\'al.',
-                    'Túuxt t\'aan ti\' Aegis Campus yéetel u jaatsil Accesibilidad.',
-                    'K\'áat áantaj ti\' Centro de Atención Estudiantil (CAE).'
+                    'Túuxt t\'aan tu séeba\'anil ti\' Aegis Campus yéetel u jaatsil Accesibilidad.',
+                    'Seguridad Campus ku lu\'usik kisbuuts\' k\'alik bej; Mantenimiento ku yutskíintik rampa yéetel elevador.',
+                    'K\'áat áantajil xook ti\' Servicios Escolares / CAE (Edificio B).'
                 ],
-                recurso_canalizacion: 'Centro de Atención Estudiantil (CAE) — Inclusión y Accesibilidad.'
+                recurso_canalizacion: 'Mantenimiento e Infraestructura, Seguridad Campus yéetel CAE — Edificio B.'
             },
             derechos: {
-                explicacion_clara: 'Tuláakal máak yaan u páajtalil u k\'a\'amal yéetel tsiikil, xma\' p\'ekbail. Yaan kúuchil tu\'ux ku yu\'uba\'al a t\'aan.',
+                explicacion_clara: 'Tuláakal máak ti\' UVM Campus Mérida yaan u páajtalil u kuxtal xma\' acoso mix p\'ekbail. Yaan áantaj ta\'aka\'an yéetel reporte anónimo.',
                 pasos: [
-                    'Ts\'íibt ba\'ax úuch, tu\'ux yéetel ba\'ax k\'iinil.',
-                    'T\'aan yéetel Bienestar Estudiantil wa Defensoría Universitaria.',
-                    'K\'áat áantaj yéetel kanáanil wa k\'a\'abéet tech.'
+                    'Wa yaan sajakil beora, ooken ti\' jump\'éel naj yaan u sáasil yéetel máako\'ob, t\'aan yéetel Seguridad Campus.',
+                    'Túuxt reporte anónimo ti\' Aegis Campus yéetel u jaatsil Acoso / Convivencia.',
+                    'T\'aan yéetel Bienestar Estudiantil y Género utia\'al kanáanil yéetel áantaj.'
                 ],
-                recurso_canalizacion: 'Bienestar Estudiantil yéetel Defensoría Universitaria.'
+                recurso_canalizacion: 'Bienestar Estudiantil y Género (kanáanil ta\'aka\'an) yéetel Seguridad Campus.'
+            },
+            soporte_ti: {
+                explicacion_clara: 'Wa ma\' táan u meyaj proyector, pantalla, audio, computadora wa Wi-Fi ti\' najil xook, Soporte TI / Aulas ku yutskíintik.',
+                pasos: [
+                    'Ma\' a machik u cableil corriente mix a je\'ik nu\'ukul k\'aschaja\'an.',
+                    'Túuxt reporte ti\' Aegis Campus a wa\'alik ba\'ax edificio yéetel salón.',
+                    'Utia\'al áantaj ti\' cómputo, xeen ti\' Edificio E - Centro de Cómputo (PA).'
+                ],
+                recurso_canalizacion: 'Soporte TI / Aulas — Edificio E - Centro de Cómputo (PA).'
+            },
+            mantenimiento: {
+                explicacion_clara: 'Mantenimiento e Infraestructura ku yutskíintik ja\' ku jóok\'ol, sáasil, clima, baños yéetel najilo\'ob k\'aschaja\'ano\'ob.',
+                pasos: [
+                    'Náachkunsaba wa yaan cable, vidrio ka\'acha\'an wa ja\' ti\' lu\'um.',
+                    'Túuxt reporte ti\' Aegis Campus a wa\'alik tu\'ux edificio yanik.',
+                    'Wa yaan sajbe\'entsil, a\'al xan ti\' Seguridad Campus.'
+                ],
+                recurso_canalizacion: 'Mantenimiento e Infraestructura yéetel Seguridad Campus.'
+            },
+            seguridad: {
+                explicacion_clara: 'Seguridad Campus ku kanáantik najilo\'ob yéetel estacionamientos (Norte, Central yéetel Sur-Oeste), bey xan ba\'alo\'ob sa\'atalo\'ob.',
+                pasos: [
+                    'Náats\'en ti\' j-kanan najil xook wa ooken ti\' naj yaan máako\'ob.',
+                    'Túuxt t\'aan ti\' Aegis Campus a wa\'alik tu\'ux edificio wa estacionamiento yanikech.',
+                    'Utia\'al ba\'alo\'ob sa\'atalo\'ob, k\'áat ti\' Seguridad Campus wa CAE (Edificio B).'
+                ],
+                recurso_canalizacion: 'Seguridad Campus — UVM Campus Mérida.'
             },
             general: {
-                explicacion_clara: 'Ti\' UVM Mérida yaan áantaj xma\' bo\'olil utia\'al becas, toj óolal, páajtalilo\'ob yéetel accesibilidad.',
+                explicacion_clara: 'Ti\' UVM Campus Mérida yaan Enfermería, Seguridad Campus, Mantenimiento e Infraestructura, Soporte TI / Aulas, Bienestar Estudiantil y Género, yéetel Servicios Escolares / CAE ti\' Edificio B.',
                 pasos: [
-                    'Ch\'a\' a identificación wa matrícula.',
-                    'Xeen ti\' Centro de Atención Estudiantil (CAE) utia\'al áantaj.',
-                    'Wa yaan talamil wa sajbe\'entsil, túuxt t\'aan ti\' Aegis Campus.'
+                    'Utia\'al becas, ju\'uno\'ob wa Seguro Facultativo IMSS, xeen ti\' Servicios Escolares / CAE ti\' Edificio B.',
+                    'Utia\'al ts\'aak xeen ti\' Enfermería; utia\'al acoso t\'aan yéetel Bienestar Estudiantil y Género (xma\' a ts\'áaik a k\'aaba\').',
+                    'Utia\'al talamil ti\' aulas, rampas wa seguridad, túuxt t\'aan ti\' Aegis Campus.'
                 ],
-                recurso_canalizacion: 'Centro de Atención Estudiantil (CAE) — Edificio B.'
+                recurso_canalizacion: 'Servicios Escolares / CAE (Edificio B), Enfermería, Seguridad Campus yéetel Bienestar Estudiantil y Género.'
             }
         }
     };
@@ -978,21 +1270,29 @@ function generarOrientacionFallback(pregunta = '', perfil = {}) {
 }
 
 const SYSTEM_INSTRUCTION_ORIENTACION = [
-    'Eres un guía empático de derechos universitarios, orientación básica de salud y trámites escolares (becas, seguro facultativo IMSS, accesibilidad e inclusión) en UVM Campus Mérida (ODS 10 - Puentes de oportunidad).',
+    'Eres un guía empático de orientación institucional, derechos universitarios, salud básica y servicios en UVM Campus Mérida (ODS 10 - Puentes de oportunidad).',
+    'Áreas y protocolos oficiales de UVM Campus Mérida que debes canalizar con precisión:',
+    '- Enfermería: atención médica primaria gratuita en campus, pase por accidente escolar y orientación inicial para Seguro Facultativo IMSS.',
+    '- Seguridad Campus: vigilancia en edificios y estacionamientos (Norte, Central, Sur-Oeste), resguardo inmediato, despeje vehicular de rampas y objetos extraviados.',
+    '- Mantenimiento e Infraestructura: rampas, elevadores, iluminación, baños, clima, fugas y daños físicos en edificios (B, D, E, H, I y Zonas 1-3).',
+    '- Soporte TI / Aulas: proyectores, audio/video, computadoras y red Wi-Fi en aulas y Edificio E - Centro de Cómputo (PA).',
+    '- Bienestar Estudiantil y Género: protocolo confidencial contra acoso, hostigamiento, discriminación y violencia de género; acompañamiento psicológico y opción de reporte anónimo.',
+    '- Servicios Escolares / CAE en Edificio B: becas académicas y socioeconómicas, prórrogas, constancias, alta/validación de Seguro Facultativo IMSS (con matrícula y NSS) y ajustes razonables de accesibilidad.',
     'Reglas estrictas:',
     '1. Responde siempre en el idioma indicado ("es"=español claro, "en"=inglés, "yua"=maya yucateco respetuoso y comprensible).',
     '2. Adapta la redacción al nivel indicado: "sencillo" (lenguaje cotidiano, sin tecnicismos) o "paso_a_paso" (acciones secuenciales muy claras).',
-    '3. Nunca des diagnósticos médicos definitivos ni recetes medicamentos; orienta a servicios médicos o instancias oficiales del campus.',
-    '4. Nunca solicites datos personales sensibles como teléfonos o contraseñas.',
+    '3. Nunca des diagnósticos médicos definitivos ni recetes medicamentos; orienta a Enfermería o instancias oficiales del campus.',
+    '4. Nunca solicites ni repitas datos personales sensibles como teléfonos, correos, matrículas o contraseñas.',
     '5. Devuelve estrictamente JSON con explicacion_clara, pasos (2 a 5 elementos) y recurso_canalizacion.'
 ].join('\n');
 
 /**
- * Orienta al usuario en lenguaje claro sobre derechos, salud y trámites universitarios.
- * @returns {Promise<{ explicacion_clara: string, pasos: string[], recurso_canalizacion: string, fuente: string }>}
+ * Orienta al usuario en lenguaje claro sobre derechos, salud, áreas y trámites de UVM Campus Mérida.
+ * @returns {Promise<{ explicacion_clara: string, pasos: string[], recurso_canalizacion: string, fuente: 'ia' | 'local' }>}
  */
 async function orientarUsuario(pregunta, perfil = {}) {
-    const preguntaLimpia = redactarPII(pregunta || '');
+    const { textoSanitizado } = sanitizarDatosPersonales(pregunta || '');
+    const preguntaLimpia = textoSanitizado.slice(0, 500);
     const idioma = ['es', 'en', 'yua'].includes(String(perfil?.idioma || '').toLowerCase().trim())
         ? String(perfil.idioma).toLowerCase().trim()
         : 'es';
@@ -1002,13 +1302,13 @@ async function orientarUsuario(pregunta, perfil = {}) {
 
     if (!preguntaLimpia) {
         const base = generarOrientacionFallback('', { idioma, nivel });
-        return { ...base, fuente: 'orientacion_heuristica_local' };
+        return { ...base, fuente: 'local' };
     }
 
     const client = obtenerClienteGemini();
     if (!client) {
         const base = generarOrientacionFallback(preguntaLimpia, { idioma, nivel });
-        return { ...base, fuente: 'orientacion_heuristica_local' };
+        return { ...base, fuente: 'local' };
     }
 
     const prompt = [
@@ -1032,7 +1332,7 @@ async function orientarUsuario(pregunta, perfil = {}) {
     if (resultado) {
         return {
             ...resultado.data,
-            fuente: resultado.modelo
+            fuente: 'ia'
         };
     }
 
@@ -1040,21 +1340,781 @@ async function orientarUsuario(pregunta, perfil = {}) {
     const fallback = generarOrientacionFallback(preguntaLimpia, { idioma, nivel });
     return {
         ...fallback,
-        fuente: 'orientacion_heuristica_local'
+        fuente: 'local'
     };
+}
+
+// =========================================================================
+// 8. AUTOCOMPLETADO INTELIGENTE DE INCIDENTES (TEXTO + FOTO + ROL + PRIVACIDAD)
+// =========================================================================
+
+const KEYWORDS_ACOSO_CONVIVENCIA = [
+    'acoso', 'acosando', 'acosador', 'hostigamiento', 'hostigando',
+    'violencia de genero', 'violencia sexual', 'agresion sexual', 'abuso sexual',
+    'tocamiento', 'tocamientos', 'me persigue', 'me sigue', 'persiguiendo',
+    'intimidacion', 'intimidando', 'discriminacion', 'bullying', 'ciberacoso',
+    'amenaza sexual', 'violencia verbal', 'insultos graves',
+    'harassment', 'harassing', 'stalking', 'following me', 'gender violence',
+    'sexual assault', 'discrimination', 'p\'ekbail'
+];
+
+const KEYWORDS_SOPORTE_AULA = [
+    'proyector', 'canon', 'hdmi', 'vga', 'pantalla', 'pizarron interactivo',
+    'pizarron digital', 'equipo audiovisual', 'audiovisual', 'bocina', 'bocinas',
+    'microfono', 'sonido del aula', 'sin audio', 'computadora', 'monitor',
+    'wifi', 'wi-fi', 'internet', 'sin red', 'cable de red', 'red del aula',
+    'no da senal', 'sin senal', 'projector', 'classroom screen', 'microphone',
+    'speaker', 'no wifi', 'network down', 'computer not working'
+];
+
+const KEYWORDS_ACCESIBILIDAD_AUTO = [
+    ...KEYWORDS_ACCESIBILIDAD,
+    'barrera', 'barrera fisica', 'ramp', 'wheelchair', 'elevator', 'lift',
+    'accessible', 'accessibility', 'crutches', 'mobility', 'blocked ramp',
+    'k\'ala\'an bej', 'talamil xiimbal'
+];
+
+const KEYWORDS_MEDICA_AUTO = [
+    ...KEYWORDS_MEDICA_CRITICA,
+    'mareo', 'fractura', 'herida', 'sangrando', 'esguince', 'lesion',
+    'golpe de calor', 'deshidratacion', 'vomito', 'caida fuerte', 'dolor fuerte',
+    'enfermeria', 'fainted', 'unconscious', 'bleeding', 'seizure', 'injury',
+    'fracture', 'chest pain', 'medical emergency', 'k\'oja\'an', 'ki\'ik\''
+];
+
+const KEYWORDS_SEGURIDAD_AUTO = [
+    'robo', 'asalto', 'intruso', 'arma', 'pelea', 'rina', 'amenaza',
+    'sospechoso', 'cristalazo', 'vandalismo', 'vehiculo sospechoso', 'agresion',
+    'theft', 'robbery', 'intruder', 'weapon', 'fight', 'suspicious', 'threat', 'ookol'
+];
+
+const KEYWORDS_INFRA_GENERAL = [
+    ...KEYWORDS_INFRAESTRUCTURA,
+    'aire acondicionado', 'clima', 'lampara', 'foco', 'cortocircuito',
+    'fuego', 'incendio', 'humo', 'fuga de gas', 'puerta rota', 'silla rota',
+    'mesa rota', 'water leak', 'power outage', 'fire', 'smoke', 'gas leak'
+];
+
+function detectarZonaUvm(textoNorm = '') {
+    if (!textoNorm) return 'Por confirmar';
+
+    // Edificio E - Centro de Cómputo (PA) antes de Edificio E general
+    if (
+        textoNorm.includes('centro de computo') ||
+        textoNorm.includes('lab de computo') ||
+        textoNorm.includes('laboratorio de computo') ||
+        textoNorm.includes('computing center') ||
+        textoNorm.includes('computer lab') ||
+        textoNorm.includes('computo') ||
+        (/\b(?:edif(?:icio)?\.?|building|bloque)\s+e\b/.test(textoNorm) && (
+            textoNorm.includes('planta alta') ||
+            /\bpa\b/.test(textoNorm) ||
+            textoNorm.includes('segundo piso') ||
+            textoNorm.includes('2do piso') ||
+            textoNorm.includes('upper floor') ||
+            textoNorm.includes('second floor')
+        ))
+    ) {
+        return 'Edificio E - Centro de Cómputo (PA)';
+    }
+
+    // Edificio E - Fisioterapia (PB)
+    if (
+        textoNorm.includes('fisioterapia') ||
+        textoNorm.includes('physiotherapy') ||
+        textoNorm.includes('fisio') ||
+        /\b(?:edif(?:icio)?\.?|building|bloque)\s+e\b/.test(textoNorm)
+    ) {
+        return 'Edificio E - Fisioterapia (PB)';
+    }
+
+    if (
+        textoNorm.includes('gastronomia') ||
+        textoNorm.includes('gastronomy') ||
+        textoNorm.includes('cocina') ||
+        /\b(?:edif(?:icio)?\.?|building|bloque)\s+d\b/.test(textoNorm)
+    ) {
+        return 'Edificio D - Lab. Gastronomía';
+    }
+
+    if (
+        textoNorm.includes('biblioteca') ||
+        textoNorm.includes('library') ||
+        /\bcae\b/.test(textoNorm) ||
+        textoNorm.includes('centro de atencion estudiantil') ||
+        textoNorm.includes('servicios escolares') ||
+        /\b(?:edif(?:icio)?\.?|building|bloque)\s+b\b/.test(textoNorm)
+    ) {
+        return 'Edificio B - Biblioteca / CAE';
+    }
+
+    if (
+        textoNorm.includes('taller de diseno') ||
+        textoNorm.includes('design workshop') ||
+        textoNorm.includes('diseno') ||
+        /\b(?:edif(?:icio)?\.?|building|bloque)\s+i\b/.test(textoNorm)
+    ) {
+        return 'Edificio I - Taller de Diseño';
+    }
+
+    if (
+        textoNorm.includes('cubiculos') ||
+        textoNorm.includes('cubiculo') ||
+        /\b(?:edif(?:icio)?\.?|building|bloque)\s+h\b/.test(textoNorm) ||
+        /\b(?:salon|aula|room)\s+h\b/.test(textoNorm)
+    ) {
+        return 'Edificio H - Aulas y Cubículos';
+    }
+
+    if (textoNorm.includes('alberca') || textoNorm.includes('piscina') || textoNorm.includes('natacion') || textoNorm.includes('swimming pool') || /\bpool\b/.test(textoNorm)) {
+        return 'Zona 1 - Alberca (PB)';
+    }
+
+    if (textoNorm.includes('gimnasio') || /\bgym\b/.test(textoNorm) || /\b(?:zona|zone)\s+1\b/.test(textoNorm)) {
+        return 'Zona 1 - Gimnasio (PA)';
+    }
+
+    if (textoNorm.includes('campo deportivo') || textoNorm.includes('campo de futbol') || textoNorm.includes('sports field') || /\b(?:zona|zone)\s+2\b/.test(textoNorm)) {
+        return 'Zona 2 - Campo Deportivo';
+    }
+
+    if (textoNorm.includes('usos multiples') || textoNorm.includes('cancha') || textoNorm.includes('court') || /\b(?:zona|zone)\s+3\b/.test(textoNorm)) {
+        return 'Zona 3 - Cancha de Usos Múltiples';
+    }
+
+    if (
+        textoNorm.includes('estacionamiento norte') ||
+        textoNorm.includes('estacionamiento circulo') ||
+        textoNorm.includes('north parking') ||
+        ((textoNorm.includes('estacionamiento') || textoNorm.includes('parking')) && (textoNorm.includes('norte') || textoNorm.includes('north') || textoNorm.includes('circulo') || textoNorm.includes('campo')))
+    ) {
+        return 'Estacionamiento Norte (Círculo - Campo)';
+    }
+
+    if (
+        textoNorm.includes('estacionamiento central') ||
+        textoNorm.includes('estacionamiento triangulo') ||
+        textoNorm.includes('central parking') ||
+        ((textoNorm.includes('estacionamiento') || textoNorm.includes('parking')) && (textoNorm.includes('central') || textoNorm.includes('triangulo')))
+    ) {
+        return 'Estacionamiento Central (Triángulo - Edificios)';
+    }
+
+    if (
+        textoNorm.includes('estacionamiento sur') ||
+        textoNorm.includes('estacionamiento suroeste') ||
+        textoNorm.includes('estacionamiento sur-oeste') ||
+        textoNorm.includes('estacionamiento cuadrado') ||
+        textoNorm.includes('south parking') ||
+        ((textoNorm.includes('estacionamiento') || textoNorm.includes('parking')) && (textoNorm.includes('sur') || textoNorm.includes('south') || textoNorm.includes('cuadrado') || textoNorm.includes('diseno')))
+    ) {
+        return 'Estacionamiento Sur-Oeste (Cuadrado - Diseño)';
+    }
+
+    return 'Por confirmar';
+}
+
+function esCasoAcoso(textoNorm = '') {
+    return contieneAlguna(textoNorm, KEYWORDS_ACOSO_CONVIVENCIA);
+}
+
+function esCasoAccesibilidad(textoNorm = '') {
+    return contieneAlguna(textoNorm, KEYWORDS_ACCESIBILIDAD_AUTO);
+}
+
+function esCasoSoporteAula(textoNorm = '') {
+    return contieneAlguna(textoNorm, KEYWORDS_SOPORTE_AULA) ||
+        /\bpc\b/.test(textoNorm);
+}
+
+function esCasoMedico(textoNorm = '') {
+    return contieneAlguna(textoNorm, KEYWORDS_MEDICA_AUTO);
+}
+
+function esCasoMedicoCritico(textoNorm = '') {
+    return contieneAlguna(textoNorm, KEYWORDS_MEDICA_CRITICA) ||
+        textoNorm.includes('unconscious') ||
+        textoNorm.includes('chest pain') ||
+        textoNorm.includes('seizure') ||
+        textoNorm.includes('not breathing');
+}
+
+function obtenerTextosLocalizadosAutocompletar(idioma = 'es') {
+    const dic = {
+        es: {
+            anonForcedJustif: 'Se activó el modo anónimo automáticamente para proteger tu identidad, confidencialidad y seguridad ante una situación sensible.',
+            anonForcedInstr: 'Resguárdate de inmediato en un espacio iluminado con personal del campus. Tu reporte se canaliza de forma confidencial a Bienestar Estudiantil y Género; si existe riesgo inmediato, avisa también a Seguridad Campus.',
+            followUpDocenteJustif: 'Se recomienda seguimiento para coordinar la revisión directa del equipo en el aula con el docente.',
+            followUpGeneralJustif: 'Se recomienda seguimiento para informarte cuando el área responsable atienda el reporte.',
+            anonOptionalJustif: 'Se recomienda reporte anónimo para cuidar tu privacidad mientras se atiende la situación.',
+            altFallback: (zona) => `Fotografía adjunta por la persona reportante como evidencia del incidente en ${zona}; requiere revisión visual del equipo de atención.`,
+            missingZone: 'Confirmar edificio, aula o zona exacta del campus',
+            missingDesc: 'Agregar una breve descripción de lo ocurrido',
+            missingRoom: 'Confirmar número de aula o laboratorio específico',
+            titles: {
+                accesibilidad: 'Barrera de accesibilidad en campus',
+                infraestructura_aula: 'Falla de equipo o infraestructura en aula',
+                emergencia_medica: 'Atención médica requerida en campus',
+                seguridad: 'Incidente de seguridad en campus',
+                acoso_convivencia: 'Reporte confidencial de acoso o convivencia',
+                otro: 'Incidente general en campus'
+            },
+            instr: {
+                accesibilidad: (zona) => `Permanece en un punto seguro y visible en ${zona}. Evita forzar escaleras o desniveles; personal del campus acudirá a despejar el acceso y habilitar una ruta accesible segura.`,
+                infraestructura_aula: (zona) => `No manipules cables eléctricos ni abras el equipo en ${zona}. Verifica solo que el interruptor externo esté libre de riesgo y espera a Soporte TI / Aulas o Mantenimiento.`,
+                emergencia_medica: (zona) => `Mantén la calma en ${zona}. No muevas bruscamente a la persona afectada salvo peligro inmediato, despeja el espacio para ventilación y espera la llegada de Enfermería.`,
+                seguridad: (zona) => `Resguárdate en el aula u oficina iluminada más cercana con personal en ${zona}. Evita confrontaciones directas y espera indicaciones de Seguridad Campus.`,
+                acoso_convivencia: (zona) => `Resguárdate de inmediato en un lugar seguro e iluminado con personal cerca de ${zona}. Tu reporte se canaliza en modo anónimo a Bienestar Estudiantil y Género.`,
+                otro: (zona) => `Mantente en una zona segura en ${zona} y comparte cualquier detalle adicional útil con el personal de atención del campus.`
+            },
+            descFallback: (zona) => `Reporte registrado en ${zona} con evidencia adjunta para valoración del área responsable.`
+        },
+        en: {
+            anonForcedJustif: 'Anonymous mode was enabled automatically to protect your identity, confidentiality, and safety in a sensitive situation.',
+            anonForcedInstr: 'Move immediately to a well-lit room with campus staff. Your report is routed confidentially to Bienestar Estudiantil y Género; if there is immediate danger, alert Seguridad Campus as well.',
+            followUpDocenteJustif: 'Follow-up mode is recommended so IT / Classroom Support can coordinate directly with the instructor in the room.',
+            followUpGeneralJustif: 'Follow-up mode is recommended so the responsible campus area can notify you once resolved.',
+            anonOptionalJustif: 'Anonymous reporting is recommended to protect your privacy while the issue is addressed.',
+            altFallback: (zona) => `Photo attached by the reporter as visual evidence of the incident at ${zona}; awaiting visual review by campus staff.`,
+            missingZone: 'Confirm the exact building, room, or campus zone',
+            missingDesc: 'Add a brief description of what happened',
+            missingRoom: 'Confirm the specific classroom or lab number',
+            titles: {
+                accesibilidad: 'Campus accessibility barrier reported',
+                infraestructura_aula: 'Classroom equipment or facility issue',
+                emergencia_medica: 'Medical assistance needed on campus',
+                seguridad: 'Campus security incident reported',
+                acoso_convivencia: 'Confidential harassment or coexistence report',
+                otro: 'General campus incident report'
+            },
+            instr: {
+                accesibilidad: (zona) => `Stay in a safe, visible spot at ${zona}. Do not force stairs or uneven steps; campus staff will arrive to clear the barrier and guide you along an accessible route.`,
+                infraestructura_aula: (zona) => `Do not touch internal electrical wiring or open damaged equipment at ${zona}. Keep the area clear and wait for Soporte TI / Aulas or Maintenance.`,
+                emergencia_medica: (zona) => `Stay calm at ${zona}. Do not move the affected person abruptly unless there is immediate danger, keep air space clear, and wait for Campus Nursing (Enfermería).`,
+                seguridad: (zona) => `Shelter in the nearest well-lit classroom or staffed office near ${zona}. Avoid direct confrontation and wait for Seguridad Campus.`,
+                acoso_convivencia: (zona) => `Move immediately to a safe, well-lit area with staff near ${zona}. Your report is routed anonymously to Bienestar Estudiantil y Género.`,
+                otro: (zona) => `Remain in a safe spot at ${zona} and share any extra details needed by campus staff.`
+            },
+            descFallback: (zona) => `Incident submitted at ${zona} with attached visual evidence for review by the assigned campus team.`
+        },
+        yua: {
+            anonForcedJustif: 'Ts\'a\'ab modo anónimo tu juunal utia\'al u kanáantik a k\'aaba\' yéetel a toj óolal ti\' jump\'éel talamil nojoch.',
+            anonForcedInstr: 'Ooken tu séeba\'anil ti\' jump\'éel naj yaan u sáasil yéetel máako\'ob. A reporte ku bin ta\'aka\'an ti\' Bienestar Estudiantil y Género; wa yaan sajbe\'entsil beora, t\'aan xan yéetel Seguridad Campus.',
+            followUpDocenteJustif: 'Ma\'alob seguimiento utia\'al ka u kaxto\'ob le j-ka\'ansaj tu najil xook yéetel u yutskíinto\'ob le nu\'ukulo\'.',
+            followUpGeneralJustif: 'Ma\'alob seguimiento utia\'al u ts\'a\'abal a wojéelt ken ts\'o\'okok u yutskíinta\'al.',
+            anonOptionalJustif: 'Ma\'alob reporte anónimo utia\'al u kanáanta\'al a k\'aaba\' le táan u yutskíinta\'al.',
+            altFallback: (zona) => `Oochel túuxta\'an utia\'al u ye\'esik ba\'ax úuch ti\' ${zona}; yaan u yila\'al tumen u máakilo\'ob najil xook.`,
+            missingZone: 'A\'al jach ba\'ax edificio, salón wa kúuchil yanik',
+            missingDesc: 'Ts\'íibt junp\'íit ba\'ax úuch',
+            missingRoom: 'A\'al ba\'ax númeroil salón wa laboratorio',
+            titles: {
+                accesibilidad: 'Talamil accesibilidad ichil najil xook',
+                infraestructura_aula: 'Nu\'ukul wa najil xook k\'aschaja\'an',
+                emergencia_medica: 'K\'a\'abéet áantajil ts\'aak ichil najil xook',
+                seguridad: 'Talamil seguridad ichil najil xook',
+                acoso_convivencia: 'Reporte ta\'aka\'an ti\' acoso wa convivencia',
+                otro: 'Reporte ti\' najil xook'
+            },
+            instr: {
+                accesibilidad: (zona) => `P'áaten ti' kúuchil ma'alob yéetel chíika'an ti' ${zona}. Ma' a náakal ti' escalera wa talamil; u máakilo'ob najil xook ku taalo'ob áantaj.`,
+                infraestructura_aula: (zona) => `Ma' a machik cableil corriente ti' ${zona}. Pa'at u k'uchul Soporte TI / Aulas wa Mantenimiento utia'al u yutskíintik.`,
+                emergencia_medica: (zona) => `Ma' a sajaktal ti' ${zona}. Ma' a péeksik le máax k'oja'an wa ma' táan u sajbe'entsilo'; pa'at u k'uchul Enfermería.`,
+                seguridad: (zona) => `Ooken ti' jump'éel najil xook yaan u sáasil yéetel máako'ob ti' ${zona}. Ma' a ba'ate'el; pa'at Seguridad Campus.`,
+                acoso_convivencia: (zona) => `Ooken tu séeba'anil ti' kúuchil ma'alob yéetel máako'ob ti' ${zona}. A reporte ku bin xma' a k'aaba' ti' Bienestar Estudiantil y Género.`,
+                otro: (zona) => `P'áaten ti' jump'éel kúuchil ma'alob ti' ${zona} yéetel ts'aa uláak' t'aan wa k'a'abéet.`
+            },
+            descFallback: (zona) => `Reporte ts'a'aban ti' ${zona} yéetel oochel utia'al u yila'al tumen u máakilo'ob áantaj.`
+        }
+    };
+    return dic[idioma] || dic.es;
+}
+
+function generarAutocompletadoFallback({ textoSanitizado = '', idioma = 'es', rol = 'estudiante', tieneImagen = false } = {}) {
+    const loc = obtenerTextosLocalizadosAutocompletar(idioma);
+    const norm = normalizarTexto(textoSanitizado);
+    const zonaDetectada = detectarZonaUvm(norm);
+
+    let categoria = 'otro';
+    let nivelUrgencia = 2;
+    let esBarrera = false;
+    let areaResponsable = 'Seguridad Campus';
+    let modalidad = 'con_seguimiento';
+    let justificacion = loc.followUpGeneralJustif;
+
+    if (esCasoAcoso(norm)) {
+        categoria = 'acoso_convivencia';
+        nivelUrgencia = 4;
+        areaResponsable = 'Bienestar Estudiantil y Género';
+        modalidad = 'anonimo';
+        justificacion = loc.anonForcedJustif;
+    } else if (esCasoMedico(norm)) {
+        categoria = 'emergencia_medica';
+        nivelUrgencia = esCasoMedicoCritico(norm) ? 5 : 4;
+        esBarrera = esCasoAccesibilidad(norm);
+        areaResponsable = 'Enfermería';
+        modalidad = 'con_seguimiento';
+    } else if (esCasoAccesibilidad(norm)) {
+        categoria = 'accesibilidad';
+        nivelUrgencia = (norm.includes('silla de ruedas') || norm.includes('wheelchair') || norm.includes('bloquead') || norm.includes('elevador') || norm.includes('elevator')) ? 4 : 3;
+        esBarrera = true;
+        areaResponsable = 'Mantenimiento e Infraestructura';
+        modalidad = 'con_seguimiento';
+    } else if (esCasoSoporteAula(norm)) {
+        categoria = 'infraestructura_aula';
+        nivelUrgencia = 2;
+        areaResponsable = 'Soporte TI / Aulas';
+        modalidad = 'con_seguimiento';
+        if (rol === 'docente') {
+            justificacion = loc.followUpDocenteJustif;
+        }
+    } else if (esCasoSeguridad(norm)) {
+        categoria = 'seguridad';
+        nivelUrgencia = (norm.includes('arma') || norm.includes('weapon') || norm.includes('asalto') || norm.includes('pelea') || norm.includes('intruso')) ? 5 : 4;
+        areaResponsable = 'Seguridad Campus';
+        modalidad = 'anonimo';
+        justificacion = loc.anonOptionalJustif;
+    } else if (contieneAlguna(norm, KEYWORDS_INFRA_GENERAL)) {
+        categoria = 'infraestructura_aula';
+        nivelUrgencia = contieneAlguna(norm, KEYWORDS_INCENDIO_CRITICO) ? 5 : 3;
+        areaResponsable = 'Mantenimiento e Infraestructura';
+        modalidad = 'con_seguimiento';
+    }
+
+    const zonaTexto = zonaDetectada === 'Por confirmar'
+        ? (idioma === 'en' ? 'the campus' : (idioma === 'yua' ? 'najil xook' : 'el campus'))
+        : zonaDetectada;
+
+    const descripcionLimpia = textoSanitizado
+        ? truncar(textoSanitizado, 600)
+        : loc.descFallback(zonaTexto);
+
+    const camposFaltantes = [];
+    if (zonaDetectada === 'Por confirmar') {
+        camposFaltantes.push(loc.missingZone);
+    }
+    if (!textoSanitizado) {
+        camposFaltantes.push(loc.missingDesc);
+    }
+    if (categoria === 'infraestructura_aula' && !/\b(?:salon|aula|lab|laboratorio|room)\s*[a-z0-9-]*\d/i.test(norm)) {
+        camposFaltantes.push(loc.missingRoom);
+    }
+
+    return {
+        titulo: truncar(loc.titles[categoria] || loc.titles.otro, 120),
+        categoria,
+        edificio_zona: zonaDetectada,
+        nivel_urgencia: nivelUrgencia,
+        es_barrera_accesibilidad: esBarrera,
+        area_responsable: areaResponsable,
+        modalidad_recomendada: modalidad,
+        justificacion_modalidad: truncar(justificacion, 260),
+        descripcion_limpia: truncar(descripcionLimpia, 600),
+        alt_text_imagen: tieneImagen ? truncar(loc.altFallback(zonaTexto), 300) : '',
+        instrucciones_inmediatas: truncar((loc.instr[categoria] || loc.instr.otro)(zonaTexto), 450),
+        campos_faltantes: camposFaltantes.slice(0, 6)
+    };
+}
+
+function esCasoSeguridad(textoNorm = '') {
+    return contieneAlguna(textoNorm, KEYWORDS_SEGURIDAD_AUTO);
+}
+
+/**
+ * Post-procesamiento determinista obligatorio del lado servidor.
+ * Garantiza reglas de privacidad (Zero-PII), anonimato forzado en acoso/género,
+ * canalización correcta de Soporte TI / Aulas y barreras de accesibilidad en Edificio E.
+ */
+function aplicarReglasNegocioAutocompletar(base, {
+    textoSanitizado = '',
+    piiSanitizadaEntrada = false,
+    idioma = 'es',
+    rol = 'estudiante',
+    tieneImagen = false,
+    fuente = 'local'
+}) {
+    const loc = obtenerTextosLocalizadosAutocompletar(idioma);
+    const textoNorm = normalizarTexto(textoSanitizado);
+    const zonaHeuristica = detectarZonaUvm(textoNorm);
+
+    // 1. Sanitización de salida para garantizar Zero-PII en cualquier campo textual
+    const titSan = sanitizarDatosPersonales(base.titulo || '');
+    const descSan = sanitizarDatosPersonales(base.descripcion_limpia || '');
+    const justSan = sanitizarDatosPersonales(base.justificacion_modalidad || '');
+    const instrSan = sanitizarDatosPersonales(base.instrucciones_inmediatas || '');
+    const altSan = sanitizarDatosPersonales(base.alt_text_imagen || '');
+
+    let piiSanitizada = Boolean(
+        piiSanitizadaEntrada ||
+        titSan.piiSanitizada ||
+        descSan.piiSanitizada ||
+        justSan.piiSanitizada ||
+        instrSan.piiSanitizada ||
+        altSan.piiSanitizada
+    );
+
+    const camposFaltantesLimpios = (Array.isArray(base.campos_faltantes) ? base.campos_faltantes : [])
+        .map((c) => {
+            const s = sanitizarDatosPersonales(String(c || ''));
+            if (s.piiSanitizada) piiSanitizada = true;
+            return truncar(s.textoSanitizado, 120);
+        })
+        .filter((c) => c.length >= 2);
+
+    let categoria = CATEGORIAS_AUTOCOMPLETE.includes(base.categoria) ? base.categoria : 'otro';
+    let edificioZona = ZONAS_UVM_MERIDA.includes(base.edificio_zona) ? base.edificio_zona : 'Por confirmar';
+    let nivelUrgencia = Math.min(5, Math.max(1, Math.round(Number(base.nivel_urgencia) || 2)));
+    let esBarrera = Boolean(base.es_barrera_accesibilidad);
+    let areaResponsable = AREAS_UVM_MERIDA.includes(base.area_responsable) ? base.area_responsable : 'Seguridad Campus';
+    let modalidad = MODALIDADES_REPORTE.includes(base.modalidad_recomendada) ? base.modalidad_recomendada : 'con_seguimiento';
+    let justificacion = justSan.textoSanitizado || loc.followUpGeneralJustif;
+    let instrucciones = instrSan.textoSanitizado || loc.instr.otro(edificioZona);
+    let titulo = titSan.textoSanitizado || loc.titles[categoria] || loc.titles.otro;
+    let descripcionLimpia = descSan.textoSanitizado || (textoSanitizado || loc.descFallback(edificioZona));
+    let altText = tieneImagen ? (altSan.textoSanitizado || loc.altFallback(edificioZona)) : '';
+    let anonimatoForzado = false;
+
+    // 2. Refuerzo de zona exacta UVM Mérida si la heurística detectó zona explícita
+    if (edificioZona === 'Por confirmar' && zonaHeuristica !== 'Por confirmar') {
+        edificioZona = zonaHeuristica;
+    }
+
+    // 3. Regla obligatoria: Acoso / violencia de género / hostigamiento -> ANONIMATO FORZADO
+    if (categoria === 'acoso_convivencia' || esCasoAcoso(textoNorm)) {
+        categoria = 'acoso_convivencia';
+        modalidad = 'anonimo';
+        areaResponsable = 'Bienestar Estudiantil y Género';
+        anonimatoForzado = true;
+        nivelUrgencia = Math.max(nivelUrgencia, 4);
+        if (!justificacion || !justificacion.toLowerCase().includes('anón') && !justificacion.toLowerCase().includes('anon')) {
+            justificacion = loc.anonForcedJustif;
+        }
+        if (!instrucciones || instrucciones.length < 15) {
+            instrucciones = loc.anonForcedInstr;
+        }
+    } else if (esCasoAccesibilidad(textoNorm) || categoria === 'accesibilidad') {
+        // 4. Regla obligatoria: Barrera física / rampa bloqueada / elevador (especialmente Edificio E)
+        esBarrera = true;
+        if (categoria !== 'emergencia_medica') {
+            categoria = 'accesibilidad';
+        }
+        if (
+            (zonaHeuristica === 'Edificio E - Fisioterapia (PB)' || zonaHeuristica === 'Edificio E - Centro de Cómputo (PA)') &&
+            edificioZona !== zonaHeuristica
+        ) {
+            edificioZona = zonaHeuristica;
+        }
+        if (areaResponsable !== 'Mantenimiento e Infraestructura' && areaResponsable !== 'Seguridad Campus') {
+            areaResponsable = 'Mantenimiento e Infraestructura';
+        }
+        nivelUrgencia = Math.max(nivelUrgencia, 3);
+        if (!instrucciones || instrucciones.length < 15) {
+            instrucciones = loc.instr.accesibilidad(edificioZona);
+        }
+    } else if (esCasoSoporteAula(textoNorm) && categoria !== 'emergencia_medica') {
+        // 5. Regla obligatoria: Falla de proyector / equipo audiovisual / red / PC en aula -> Soporte TI / Aulas
+        categoria = 'infraestructura_aula';
+        areaResponsable = 'Soporte TI / Aulas';
+        if (rol === 'docente') {
+            modalidad = 'con_seguimiento';
+            if (!justificacion || justificacion.length < 10) {
+                justificacion = loc.followUpDocenteJustif;
+            }
+        }
+    } else if (categoria === 'emergencia_medica' || esCasoMedico(textoNorm)) {
+        categoria = 'emergencia_medica';
+        areaResponsable = 'Enfermería';
+        nivelUrgencia = Math.max(nivelUrgencia, esCasoMedicoCritico(textoNorm) ? 5 : 4);
+    }
+
+    if (edificioZona === 'Por confirmar' && camposFaltantesLimpios.length === 0) {
+        camposFaltantesLimpios.push(loc.missingZone);
+    }
+
+    return AutocompletarIncidenteSchema.parse({
+        titulo: truncar(titulo, 120),
+        categoria,
+        edificio_zona: edificioZona,
+        nivel_urgencia: nivelUrgencia,
+        es_barrera_accesibilidad: esBarrera,
+        area_responsable: areaResponsable,
+        modalidad_recomendada: modalidad,
+        justificacion_modalidad: truncar(justificacion, 260),
+        descripcion_limpia: truncar(descripcionLimpia, 600),
+        alt_text_imagen: truncar(altText, 300),
+        instrucciones_inmediatas: truncar(instrucciones, 450),
+        campos_faltantes: camposFaltantesLimpios.slice(0, 6),
+        pii_sanitizada: piiSanitizada,
+        anonimato_forzado: anonimatoForzado,
+        fuente: fuente === 'ia' ? 'ia' : 'local'
+    });
+}
+
+const SYSTEM_INSTRUCTION_AUTOCOMPLETE = [
+    'Eres el asistente de autocompletado inteligente de incidentes de Aegis Campus en UVM Campus Mérida (ODS 10 y ODS 11).',
+    'A partir del relato del usuario (y opcionalmente una fotografía) y su rol (estudiante, docente, administrativo, visitante), estructura el reporte en JSON estricto.',
+    'Zonas exactas válidas de UVM Campus Mérida (elige exactamente una o "Por confirmar" si no se especifica):',
+    ZONAS_UVM_MERIDA.map((z) => `- ${z}`).join('\n'),
+    'Áreas responsables exactas válidas:',
+    AREAS_UVM_MERIDA.map((a) => `- ${a}`).join('\n'),
+    'Reglas estrictas:',
+    '1. TODOS los campos de texto libre (titulo, justificacion_modalidad, descripcion_limpia, alt_text_imagen, instrucciones_inmediatas, campos_faltantes) DEBEN estar en el idioma solicitado: "es" (español claro), "en" (inglés) o "yua" (maya yucateco respetuoso).',
+    '2. NUNCA incluyas teléfonos, correos electrónicos, matrículas, placas vehiculares ni nombres personales en ningún campo; usa "[DATO PROTEGIDO]" si es indispensable referir un dato omitido.',
+    '3. Si el caso involucra acoso, hostigamiento, discriminación o violencia de género: categoria="acoso_convivencia", modalidad_recomendada="anonimo", area_responsable="Bienestar Estudiantil y Género".',
+    '4. Si es falla de proyector, equipo audiovisual, red Wi-Fi o computadora en aula: categoria="infraestructura_aula", area_responsable="Soporte TI / Aulas".',
+    '5. Si involucra rampa bloqueada, elevador, silla de ruedas o barrera física/sensorial: categoria="accesibilidad", es_barrera_accesibilidad=true, y da instrucciones inmediatas seguras.',
+    '6. Si se adjunta una imagen, genera un alt_text_imagen objetivo estilo WCAG AAA (sin datos personales) describiendo lo visible; si NO hay imagen, devuelve alt_text_imagen="".',
+    '7. Responde exclusivamente en JSON conforme al esquema.'
+].join('\n');
+
+/**
+ * Autocompleta de forma inteligente un reporte de incidente (texto + foto opcional + rol)
+ * aplicando sanitización Zero-PII previa, failover Gemini y post-procesamiento determinista.
+ */
+async function autocompletarIncidenteConIA({
+    texto = '',
+    idioma = 'es',
+    rol = 'estudiante',
+    imagenBase64 = '',
+    imagenMimeType = ''
+} = {}) {
+    const idiomaNorm = ['es', 'en', 'yua'].includes(String(idioma || '').toLowerCase().trim())
+        ? String(idioma).toLowerCase().trim()
+        : 'es';
+    const rolNorm = ROLES_AUTOCOMPLETE.includes(String(rol || '').toLowerCase().trim())
+        ? String(rol).toLowerCase().trim()
+        : 'estudiante';
+
+    const { textoSanitizado, piiSanitizada } = sanitizarDatosPersonales(
+        typeof texto === 'string' ? texto.replace(/[<>]/g, '').slice(0, 2000) : ''
+    );
+
+    const rawImg = typeof imagenBase64 === 'string'
+        ? imagenBase64.replace(/^data:[^;]+;base64,/i, '').trim()
+        : '';
+    const mimeBase = String(imagenMimeType || '').split(';')[0].trim().toLowerCase();
+    const tieneImagen = Boolean(rawImg && MIME_IMAGEN_PERMITIDOS.has(mimeBase));
+
+    const client = obtenerClienteGemini();
+    if (!client) {
+        const local = generarAutocompletadoFallback({
+            textoSanitizado,
+            idioma: idiomaNorm,
+            rol: rolNorm,
+            tieneImagen
+        });
+        return aplicarReglasNegocioAutocompletar(local, {
+            textoSanitizado,
+            piiSanitizadaEntrada: piiSanitizada,
+            idioma: idiomaNorm,
+            rol: rolNorm,
+            tieneImagen,
+            fuente: 'local'
+        });
+    }
+
+    const textoPrompt = [
+        `Idioma requerido para textos legibles: ${idiomaNorm}`,
+        `Rol de quien reporta: ${rolNorm}`,
+        `Fotografía adjunta: ${tieneImagen ? 'SÍ (analiza la imagen y redacta alt_text_imagen WCAG AAA sin PII)' : 'NO (devuelve alt_text_imagen="")'}`,
+        `Relato sanitizado del usuario: ${textoSanitizado || '(Sin texto; analizar únicamente la fotografía adjunta)'}`
+    ].join('\n');
+
+    const parts = [{ text: textoPrompt }];
+    if (tieneImagen) {
+        parts.push({
+            inlineData: {
+                data: rawImg,
+                mimeType: mimeBase
+            }
+        });
+    }
+
+    const resultado = await ejecutarConFailover(client, {
+        contents: [{ role: 'user', parts }],
+        config: {
+            systemInstruction: SYSTEM_INSTRUCTION_AUTOCOMPLETE,
+            responseMimeType: 'application/json',
+            responseSchema: AUTOCOMPLETE_RESPONSE_SCHEMA,
+            temperature: 0.15
+        },
+        schema: AutocompletarIaRawSchema,
+        totalTimeoutMs: AUTOCOMPLETE_TIMEOUT_MS,
+        contexto: 'autocompletar incidente'
+    });
+
+    if (resultado) {
+        return aplicarReglasNegocioAutocompletar(resultado.data, {
+            textoSanitizado,
+            piiSanitizadaEntrada: piiSanitizada,
+            idioma: idiomaNorm,
+            rol: rolNorm,
+            tieneImagen,
+            fuente: 'ia'
+        });
+    }
+
+    console.warn('[Gemini IA] Todos los modelos fallaron o excedieron el timeout en autocompletar incidente. Aplicando fallback local.');
+    const local = generarAutocompletadoFallback({
+        textoSanitizado,
+        idioma: idiomaNorm,
+        rol: rolNorm,
+        tieneImagen
+    });
+    return aplicarReglasNegocioAutocompletar(local, {
+        textoSanitizado,
+        piiSanitizadaEntrada: piiSanitizada,
+        idioma: idiomaNorm,
+        rol: rolNorm,
+        tieneImagen,
+        fuente: 'local'
+    });
+}
+
+const IDIOMAS_TRANSCRIPCION = new Set(['es', 'en', 'yua']);
+const MIME_AUDIO_PERMITIDOS = new Set([
+    'audio/webm',
+    'audio/mp4',
+    'audio/m4a',
+    'audio/x-m4a',
+    'audio/mpeg',
+    'audio/mp3',
+    'audio/ogg',
+    'audio/wav',
+    'audio/aac',
+    'audio/flac'
+]);
+
+const SYSTEM_INSTRUCTION_TRANSCRIPCION = [
+    'Eres un motor de transcripción de audio de alta precisión para un sistema universitario de emergencias y orientación.',
+    'Transcribe exactamente lo que dice la persona en el audio en el idioma indicado.',
+    'Reglas estrictas:',
+    '1. Devuelve ÚNICAMENTE el texto transcrito limpio, sin comillas, sin markdown, sin prefijos ni explicaciones.',
+    "2. Respeta la ortografía natural del idioma solicitado (en maya yucateco / Maaya T'aan usa su escritura estándar cuando corresponda).",
+    '3. Si el audio no contiene voz inteligible o está en silencio, devuelve una cadena vacía.'
+].join('\n');
+
+/**
+ * Transcribe un audio codificado en Base64 utilizando Gemini multimodal.
+ * @returns {Promise<{ texto: string }>}
+ */
+async function transcribirAudioConGemini({ audioBase64, mimeType = 'audio/webm', idioma = 'es' } = {}) {
+    const rawBase64 = typeof audioBase64 === 'string'
+        ? audioBase64.replace(/^data:[^;]+;base64,/i, '').trim()
+        : '';
+    if (!rawBase64) {
+        const err = new Error('El campo audioBase64 es obligatorio para transcribir.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const idiomaLimpio = IDIOMAS_TRANSCRIPCION.has(String(idioma || '').toLowerCase().trim())
+        ? String(idioma).toLowerCase().trim()
+        : 'es';
+
+    const mimeBase = String(mimeType || 'audio/webm').split(';')[0].trim().toLowerCase();
+    const mimeLimpio = MIME_AUDIO_PERMITIDOS.has(mimeBase) ? mimeBase : 'audio/webm';
+
+    const client = obtenerClienteGemini();
+    if (!client) {
+        const err = new Error('Servicio de transcripción IA no disponible (GEMINI_API_KEY no configurada).');
+        err.statusCode = 503;
+        throw err;
+    }
+
+    const etiquetaIdioma = idiomaLimpio === 'en'
+        ? 'English (en)'
+        : (idiomaLimpio === 'yua' ? "Maya yucateco / Maaya T'aan (yua)" : 'Español (es)');
+
+    const contents = [
+        {
+            role: 'user',
+            parts: [
+                { text: `Transcribe este audio exactamente en ${etiquetaIdioma}. Devuelve solo el texto transcrito.` },
+                {
+                    inlineData: {
+                        data: rawBase64,
+                        mimeType: mimeLimpio
+                    }
+                }
+            ]
+        }
+    ];
+
+    const deadline = Date.now() + TRANSCRIPCION_TIMEOUT_MS;
+    let ultimoError = null;
+
+    for (const modelo of MODELOS_GEMINI) {
+        const restanteMs = deadline - Date.now();
+        if (restanteMs <= 0) {
+            console.warn(`[Gemini IA] Presupuesto total de ${TRANSCRIPCION_TIMEOUT_MS}ms agotado en transcripción.`);
+            break;
+        }
+
+        try {
+            const response = await ejecutarConTimeout(
+                client,
+                {
+                    model: modelo,
+                    contents,
+                    config: {
+                        systemInstruction: SYSTEM_INSTRUCTION_TRANSCRIPCION,
+                        temperature: 0.1
+                    }
+                },
+                restanteMs
+            );
+
+            const textoLimpio = String(response && response.text ? response.text : '')
+                .trim()
+                .replace(/^```(?:\w+)?\s*/i, '')
+                .replace(/\s*```$/i, '')
+                .replace(/^["'«»]+|["'«»]+$/g, '')
+                .trim();
+
+            return { texto: textoLimpio };
+        } catch (err) {
+            ultimoError = err;
+            if (err.name === 'GeminiTimeoutError') {
+                console.warn(`[Gemini IA] Timeout en transcripción con ${modelo}: ${err.message}`);
+                break;
+            }
+            const status = obtenerStatusError(err);
+            if (status === 503 || status === 429 || status === 404) {
+                console.warn(`[Gemini IA] Modelo ${modelo} devolvió ${status} en transcripción. Probando siguiente modelo...`);
+                continue;
+            }
+            console.warn(`[Gemini IA] Error con ${modelo} en transcripción (${err.name || 'Error'}): ${err.message}. Probando siguiente modelo...`);
+        }
+    }
+
+    const err = new Error('No se pudo transcribir el audio con Gemini en este momento.');
+    err.statusCode = 502;
+    err.cause = ultimoError;
+    throw err;
 }
 
 module.exports = {
     GEMINI_MODEL,
     MODELOS_GEMINI,
+    CATEGORIAS_AUTOCOMPLETE,
+    ZONAS_UVM_MERIDA,
+    AREAS_UVM_MERIDA,
+    MODALIDADES_REPORTE,
+    ROLES_AUTOCOMPLETE,
     AnalisisIaSchema,
     DiagnosticoCampusSchema,
     OrientacionUsuarioSchema,
+    AutocompletarIncidenteSchema,
     redactarPII,
+    sanitizarDatosPersonales,
     analizarIncidente,
     generarAnalisisFallback,
     generarDiagnosticoCampus,
     generarDiagnosticoFallback,
     orientarUsuario,
-    generarOrientacionFallback
+    orientarAsistente: orientarUsuario,
+    generarOrientacionFallback,
+    autocompletarIncidenteConIA,
+    generarAutocompletadoFallback,
+    transcribirAudioConGemini
 };

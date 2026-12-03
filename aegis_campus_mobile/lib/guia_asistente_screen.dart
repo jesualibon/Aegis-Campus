@@ -3,33 +3,25 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
-import 'package:speech_to_text/speech_recognition_error.dart';
-import 'package:speech_to_text/speech_to_text.dart';
 import 'accessibility_theme.dart';
 import 'l10n/app_language.dart';
+import 'services/voice_service.dart';
 
-/// Pantalla de Asistente Guía (ODS 10 - Puentes de Oportunidad).
-/// Orienta en lenguaje claro sobre derechos universitarios, salud y trámites,
-/// con soporte completo de Alto Contraste AAA, dictado STT y lectura TTS.
+/// Pantalla de Orientación Rápida (Protocolos y Servicios del Campus).
+/// Orienta en lenguaje claro sobre protocolos de salud, accesibilidad y trámites
+/// de UVM Campus Mérida, con soporte completo de Alto Contraste AAA, dictado STT y lectura TTS.
 class GuiaAsistenteScreen extends StatefulWidget {
   const GuiaAsistenteScreen({
     super.key,
     required this.baseUrl,
     required this.isHighContrast,
     required this.languageNotifier,
-    required this.speech,
-    required this.tts,
-    required this.onEnsureTtsConfigured,
   });
 
   final String baseUrl;
   final bool isHighContrast;
   final ValueNotifier<String> languageNotifier;
-  final SpeechToText speech;
-  final FlutterTts tts;
-  final Future<void> Function() onEnsureTtsConfigured;
 
   @override
   State<GuiaAsistenteScreen> createState() => _GuiaAsistenteScreenState();
@@ -41,8 +33,6 @@ class _GuiaAsistenteScreenState extends State<GuiaAsistenteScreen> {
   String _nivelSeleccionado = 'sencillo';
   bool _isLoading = false;
   bool _isListening = false;
-  bool _speechInitialized = false;
-  String _speechLocaleId = 'es_MX';
   String _textoBasePrevio = '';
   bool _isSpeaking = false;
 
@@ -55,70 +45,17 @@ class _GuiaAsistenteScreenState extends State<GuiaAsistenteScreen> {
     {'value': 'yua', 'label': "Maaya T'aan"},
   ];
 
-  void _configurarTtsHandlers() {
-    widget.tts.setCompletionHandler(() {
-      if (mounted) {
-        setState(() {
-          _isSpeaking = false;
-        });
-      }
-    });
-    widget.tts.setCancelHandler(() {
-      if (mounted) {
-        setState(() {
-          _isSpeaking = false;
-        });
-      }
-    });
-  }
-
-  @override
-  void initState() {
-    super.initState();
-    _configurarTtsHandlers();
-  }
-
   @override
   void dispose() {
-    widget.speech.statusListener = null;
-    widget.speech.errorListener = null;
-    widget.tts.setCompletionHandler(() {});
-    widget.tts.setCancelHandler(() {});
-    widget.speech.stop();
-    widget.tts.stop();
+    unawaited(VoiceService.instance.detenerDictado());
+    unawaited(VoiceService.instance.detener());
     _preguntaController.dispose();
     super.dispose();
   }
 
-  void _onSpeechStatus(String status) {
-    if (!mounted) return;
-    if (status == 'done' || status == 'notListening') {
-      if (_isListening) {
-        setState(() {
-          _isListening = false;
-        });
-      }
-    }
-  }
-
-  void _onSpeechError(SpeechRecognitionError error) {
-    if (!mounted) return;
-    setState(() {
-      _isListening = false;
-    });
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          'No se pudo continuar el dictado por voz (${error.errorMsg}).',
-        ),
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
-  }
-
   Future<void> _alternarDictadoPorVoz() async {
     if (_isListening) {
-      await widget.speech.stop();
+      await VoiceService.instance.detenerDictado();
       if (mounted) {
         setState(() {
           _isListening = false;
@@ -127,105 +64,23 @@ class _GuiaAsistenteScreenState extends State<GuiaAsistenteScreen> {
       return;
     }
 
-    await widget.tts.stop();
     if (mounted) {
       setState(() {
         _isSpeaking = false;
       });
     }
 
-    if (!_speechInitialized) {
-      try {
-        final disponible = await widget.speech.initialize(
-          onStatus: _onSpeechStatus,
-          onError: _onSpeechError,
-        );
-
-        if (!disponible) {
-          if (!mounted) return;
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text(
-                'El reconocimiento de voz no está disponible o el permiso fue denegado.',
-              ),
-              behavior: SnackBarBehavior.floating,
-            ),
-          );
-          return;
-        }
-
-        final locales = await widget.speech.locales();
-        final tieneEsMx = locales.any(
-          (l) => l.localeId.toLowerCase().replaceAll('-', '_') == 'es_mx',
-        );
-        if (tieneEsMx) {
-          _speechLocaleId = 'es_MX';
-        } else {
-          final fallbackEs = locales.where(
-            (l) => l.localeId.toLowerCase().startsWith('es'),
-          );
-          if (fallbackEs.isNotEmpty) {
-            _speechLocaleId = fallbackEs.first.localeId;
-          }
-        }
-        _speechInitialized = true;
-      } catch (_) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('No fue posible inicializar el micrófono.'),
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
-        return;
-      }
-    }
-
-    // Seleccionar locale STT según idioma activo ('en' -> en_US, 'es'/'yua' -> es_MX)
-    final langActivo = widget.languageNotifier.value;
-    final targetPrefix = langActivo == 'en' ? 'en' : 'es';
-    final preferredId = langActivo == 'en' ? 'en_us' : 'es_mx';
-    final locales = await widget.speech.locales();
-    final exactMatch = locales.where(
-      (l) => l.localeId.toLowerCase().replaceAll('-', '_') == preferredId,
-    );
-    if (exactMatch.isNotEmpty) {
-      _speechLocaleId = exactMatch.first.localeId;
-    } else {
-      final fallback = locales.where(
-        (l) => l.localeId.toLowerCase().startsWith(targetPrefix),
-      );
-      _speechLocaleId = fallback.isNotEmpty
-          ? fallback.first.localeId
-          : (langActivo == 'en' ? 'en_US' : 'es_MX');
-    }
-
     _textoBasePrevio = _preguntaController.text.trim();
     HapticFeedback.mediumImpact();
 
-    if (mounted) {
-      setState(() {
-        _isListening = true;
-      });
-    }
-
-    widget.speech.statusListener = _onSpeechStatus;
-    widget.speech.errorListener = _onSpeechError;
-
-    await widget.speech.listen(
-      listenOptions: SpeechListenOptions(
-        localeId: _speechLocaleId,
-        listenFor: const Duration(seconds: 30),
-        pauseFor: const Duration(seconds: 4),
-        partialResults: true,
-        cancelOnError: true,
-        listenMode: ListenMode.dictation,
-      ),
-      onResult: (result) {
+    await VoiceService.instance.iniciarDictado(
+      idioma: widget.languageNotifier.value,
+      baseUrl: widget.baseUrl,
+      onResult: (recognized) {
         if (!mounted) return;
         final combinado = _textoBasePrevio.isEmpty
-            ? result.recognizedWords.trim()
-            : '$_textoBasePrevio ${result.recognizedWords.trim()}'.trim();
+            ? recognized.trim()
+            : '$_textoBasePrevio ${recognized.trim()}'.trim();
         final truncado =
             combinado.length > 300 ? combinado.substring(0, 300) : combinado;
 
@@ -233,12 +88,24 @@ class _GuiaAsistenteScreenState extends State<GuiaAsistenteScreen> {
           text: truncado,
           selection: TextSelection.collapsed(offset: truncado.length),
         );
-
-        if (result.finalResult) {
-          setState(() {
-            _isListening = false;
-          });
-        }
+      },
+      onListeningChanged: (listening) {
+        if (!mounted) return;
+        setState(() {
+          _isListening = listening;
+        });
+      },
+      onError: (errorMsg) {
+        if (!mounted) return;
+        setState(() {
+          _isListening = false;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(errorMsg),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
       },
     );
   }
@@ -255,29 +122,43 @@ class _GuiaAsistenteScreenState extends State<GuiaAsistenteScreen> {
   }
 
   Future<void> _hablarTexto(String texto) async {
-    await widget.onEnsureTtsConfigured();
-    try {
-      if (!mounted) return;
-      _configurarTtsHandlers();
-      setState(() {
-        _isSpeaking = true;
-      });
-      await hablarSegunIdioma(
-        widget.tts,
-        texto,
-        widget.languageNotifier.value,
-      );
-    } catch (_) {
-      if (mounted) {
-        setState(() {
-          _isSpeaking = false;
-        });
-      }
-    }
+    if (!mounted) return;
+    await VoiceService.instance.hablar(
+      texto: texto,
+      idioma: widget.languageNotifier.value,
+      baseUrl: widget.baseUrl,
+      onStart: () {
+        if (mounted) {
+          setState(() {
+            _isSpeaking = true;
+          });
+        }
+      },
+      onComplete: () {
+        if (mounted) {
+          setState(() {
+            _isSpeaking = false;
+          });
+        }
+      },
+      onError: (errorMsg) {
+        if (mounted) {
+          setState(() {
+            _isSpeaking = false;
+          });
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(errorMsg),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+        }
+      },
+    );
   }
 
   Future<void> _detenerVoz() async {
-    await widget.tts.stop();
+    await VoiceService.instance.detener();
     if (mounted) {
       setState(() {
         _isSpeaking = false;
@@ -286,11 +167,15 @@ class _GuiaAsistenteScreenState extends State<GuiaAsistenteScreen> {
   }
 
   Future<void> _obtenerGuiaClara() async {
+    VoiceService.instance.desbloquearAudioWeb();
+
     final pregunta = _preguntaController.text.trim();
     if (pregunta.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: const Text('Escribe o dicta tu consulta primero.'),
+          content: Text(
+            AppStrings.t(widget.languageNotifier.value, 'guide_empty_question'),
+          ),
           backgroundColor: Theme.of(context).colorScheme.error,
           behavior: SnackBarBehavior.floating,
         ),
@@ -299,7 +184,7 @@ class _GuiaAsistenteScreenState extends State<GuiaAsistenteScreen> {
     }
 
     if (_isListening) {
-      await widget.speech.stop();
+      await VoiceService.instance.detenerDictado();
       if (!mounted) return;
       setState(() {
         _isListening = false;
@@ -350,7 +235,7 @@ class _GuiaAsistenteScreenState extends State<GuiaAsistenteScreen> {
           await _hablarTexto(textoCompleto);
         }
       } else {
-        String err = 'No se pudo obtener la guía (${response.statusCode}).';
+        String err = 'No se pudo consultar el protocolo (${response.statusCode}).';
         try {
           final errJson = jsonDecode(response.body) as Map<String, dynamic>;
           if (errJson['error'] != null) {
@@ -362,10 +247,13 @@ class _GuiaAsistenteScreenState extends State<GuiaAsistenteScreen> {
           _isLoading = false;
         });
       }
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
       setState(() {
-        _errorMsg = 'Error de conexión con el servidor: $e';
+        _errorMsg = AppStrings.t(
+          widget.languageNotifier.value,
+          'alerts_error_network',
+        );
         _isLoading = false;
       });
     }
@@ -718,7 +606,7 @@ class _GuiaAsistenteScreenState extends State<GuiaAsistenteScreen> {
                 children: [
                   Expanded(
                     child: Text(
-                      AppStrings.t(lang, 'guide_card_explanation'),
+                      AppStrings.t(lang, 'guide_explanation_title'),
                       style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w700,
@@ -879,8 +767,10 @@ class _GuiaAsistenteScreenState extends State<GuiaAsistenteScreen> {
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(minHeight: 48),
                   child: OutlinedButton.icon(
-                    onPressed: () =>
-                        _hablarTexto(_construirTextoLectura(data)),
+                    onPressed: () {
+                      VoiceService.instance.desbloquearAudioWeb();
+                      _hablarTexto(_construirTextoLectura(data));
+                    },
                     icon: ExcludeSemantics(
                       child: Icon(Icons.volume_up_rounded, color: cs.primary),
                     ),

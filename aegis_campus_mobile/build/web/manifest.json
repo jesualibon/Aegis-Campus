@@ -1,11 +1,11 @@
 {
-    "name": "aegis_campus_mobile",
-    "short_name": "aegis_campus_mobile",
+    "name": "Aegis Campus · Accesibilidad y Respuesta UVM",
+    "short_name": "Aegis Campus",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",
     "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "description": "Aegis Campus · Accesibilidad y Respuesta UVM — Reporte de incidentes, accesibilidad y orientación rápida en UVM Campus Mérida.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

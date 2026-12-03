@@ -12,12 +12,15 @@ const cookieParser = require('cookie-parser');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcrypt');
 const nodemailer = require('nodemailer');
+const googleTTS = require('google-tts-api');
 const { pool, initDB } = require('./database/db');
 const {
     analizarIncidente,
     generarAnalisisFallback,
     generarDiagnosticoCampus,
-    orientarUsuario
+    orientarUsuario,
+    autocompletarIncidenteConIA,
+    transcribirAudioConGemini
 } = require('./services/gemini');
 
 // Validación estricta de variables de entorno obligatorias antes de iniciar el servidor
@@ -27,10 +30,14 @@ if (missingEnvVars.length > 0) {
     process.exit(1);
 }
 
+const PRODUCTION_ORIGIN = 'https://aegis-campus.onrender.com';
 const JWT_SECRET = process.env.JWT_SECRET;
 const rawAllowedOrigin = (process.env.ALLOWED_ORIGIN || '*').trim() || '*';
 const isWildcardOrigin = rawAllowedOrigin === '*';
 const parsedOrigins = rawAllowedOrigin.split(',').map((o) => o.trim()).filter(Boolean);
+if (!isWildcardOrigin && !parsedOrigins.includes(PRODUCTION_ORIGIN)) {
+    parsedOrigins.push(PRODUCTION_ORIGIN);
+}
 const allowedOrigin = isWildcardOrigin
     ? '*'
     : (parsedOrigins.length === 1 ? parsedOrigins[0] : parsedOrigins);
@@ -86,8 +93,14 @@ app.use(helmet({
                 "blob:",
                 "https://api.qrserver.com"
             ],
+            mediaSrc: [
+                "'self'",
+                "data:",
+                "blob:"
+            ],
             connectSrc: [
                 "'self'",
+                PRODUCTION_ORIGIN,
                 "ws:",
                 "wss:",
                 "http:",
@@ -102,7 +115,13 @@ app.use(helmet({
 
 app.use(cors({ origin: allowedOrigin, credentials: corsCredentials }));
 app.use(cookieParser());
-app.use(express.json({ limit: '10kb' })); // Limita tamaño del payload para evitar sobrecarga
+const jsonParser10kb = express.json({ limit: '10kb' });
+app.use((req, res, next) => {
+    if (req.path === '/api/v1/transcribir' || req.path === '/api/v1/incidentes/autocompletar') {
+        return next();
+    }
+    return jsonParser10kb(req, res, next);
+}); // Limita tamaño del payload global a 10kb (excepto /api/v1/transcribir [5mb] y /api/v1/incidentes/autocompletar [6mb])
 app.use(express.text({ type: ['text/xml', 'application/xml', 'text/plain'], limit: '50kb' })); // Soporte XML para SOAP
 
 // URL del Puente HTTPS para despacho de correos vía Google Apps Script (Bypass de puertos SMTP en la nube)
@@ -633,6 +652,24 @@ const iaDiagnosticoLimiter = rateLimit({
     message: { error: "Límite de consultas de diagnóstico IA alcanzado. Espere unos minutos." }
 });
 
+// Rate Limiter para endpoints de voz (STT/TTS)
+const voiceLimiter = rateLimit({
+    windowMs: 3 * 60 * 1000, // 3 minutos
+    max: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: "Demasiadas solicitudes de voz desde esta IP. Por favor espere un momento." }
+});
+
+// Rate Limiter dedicado para autocompletado inteligente de incidentes (texto + foto)
+const autocompleteLimiter = rateLimit({
+    windowMs: 3 * 60 * 1000, // 3 minutos
+    max: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: "Demasiadas solicitudes de autocompletado IA desde esta IP. Por favor espere un momento." }
+});
+
 // Caché en memoria TTL 120s para GET /api/v1/ia/diagnostico
 const DIAGNOSTICO_CACHE_TTL_MS = 120 * 1000;
 let diagnosticoCache = {
@@ -739,8 +776,94 @@ function validarCoordenadas(coords) {
 }
 
 // Catálogos permitidos
-const TIPOS_VALIDOS = ['Medica', 'Seguridad', 'Incendio', 'Accesibilidad'];
+const TIPOS_VALIDOS = [
+    'Medica', 'Seguridad', 'Incendio', 'Accesibilidad',
+    'accesibilidad', 'infraestructura_aula', 'emergencia_medica', 'seguridad', 'acoso_convivencia', 'otro'
+];
 const SEVERIDADES_VALIDAS = ['ALTA', 'MEDIA', 'BAJA'];
+const IDIOMAS_VALIDOS = ['es', 'en', 'yua'];
+const ROLES_VALIDOS = ['estudiante', 'docente', 'administrativo', 'visitante'];
+const MODALIDADES_VALIDAS = ['anonimo', 'con_seguimiento'];
+const MIME_IMAGEN_VALIDOS = ['image/jpeg', 'image/png', 'image/webp'];
+
+// Ruta REST Pública: Autocompletado inteligente de incidentes (texto + foto opcional + rol + privacidad)
+app.post('/api/v1/incidentes/autocompletar', autocompleteLimiter, express.json({ limit: '6mb' }), async (req, res) => {
+    try {
+        const body = (req.body && typeof req.body === 'object') ? req.body : {};
+
+        const texto = typeof body.texto === 'string'
+            ? body.texto.replace(/[<>]/g, '').trim().slice(0, 2000)
+            : '';
+
+        let rawImagen = typeof body.imagenBase64 === 'string' ? body.imagenBase64.trim() : '';
+        let mimeDesdeDataUri = '';
+        const dataUriMatch = rawImagen.match(/^data:([^;]+);base64,/i);
+        if (dataUriMatch) {
+            mimeDesdeDataUri = dataUriMatch[1].trim().toLowerCase();
+            rawImagen = rawImagen.slice(dataUriMatch[0].length).trim();
+        }
+
+        if (!texto && !rawImagen) {
+            return res.status(400).json({
+                error: "Debe proporcionar texto o una imagen (imagenBase64) para autocompletar el incidente."
+            });
+        }
+
+        if (rawImagen && rawImagen.length > 6 * 1024 * 1024) {
+            return res.status(413).json({
+                error: "La imagen excede el límite máximo permitido (6MB)."
+            });
+        }
+
+        const rawIdioma = body.idioma;
+        const idioma = rawIdioma === undefined || rawIdioma === null || rawIdioma === ''
+            ? 'es'
+            : sanitizeString(String(rawIdioma), 10).toLowerCase();
+        if (!IDIOMAS_VALIDOS.includes(idioma)) {
+            return res.status(400).json({
+                error: "Idioma no soportado. Valores permitidos: 'es', 'en' o 'yua'."
+            });
+        }
+
+        const rawRol = body.rol;
+        const rol = rawRol === undefined || rawRol === null || rawRol === ''
+            ? 'estudiante'
+            : sanitizeString(String(rawRol), 30).toLowerCase();
+        if (!ROLES_VALIDOS.includes(rol)) {
+            return res.status(400).json({
+                error: `Rol no válido. Valores permitidos: ${ROLES_VALIDOS.join(', ')}.`
+            });
+        }
+
+        let imagenMimeType = '';
+        if (rawImagen) {
+            const rawMime = typeof body.imagenMimeType === 'string' && body.imagenMimeType.trim()
+                ? body.imagenMimeType.split(';')[0].trim().toLowerCase()
+                : (mimeDesdeDataUri || 'image/jpeg');
+            if (!MIME_IMAGEN_VALIDOS.includes(rawMime)) {
+                return res.status(400).json({
+                    error: `Tipo MIME de imagen no válido. Valores permitidos: ${MIME_IMAGEN_VALIDOS.join(', ')}.`
+                });
+            }
+            imagenMimeType = rawMime;
+        }
+
+        const resultado = await autocompletarIncidenteConIA({
+            texto,
+            idioma,
+            rol,
+            imagenBase64: rawImagen,
+            imagenMimeType
+        });
+
+        return res.status(200).json(resultado);
+    } catch (err) {
+        console.error('[Gemini IA] Error en POST /api/v1/incidentes/autocompletar:', err);
+        return res.status(500).json({
+            error: "Error interno al autocompletar el reporte de incidente."
+        });
+    }
+});
 
 // Ruta REST: Crear Reporte de Emergencia
 app.post('/api/v1/incidentes', reportLimiter, async (req, res) => {
@@ -753,27 +876,52 @@ app.post('/api/v1/incidentes', reportLimiter, async (req, res) => {
             recibe_alertas,
             recibeAlertas,
             tipo_emergencia,
+            categoria,
             severidad,
             prioridad,
             zona_id,
             zona,
+            edificio_zona,
             coordenadas,
             descripcion,
-            detalles
+            detalles,
+            rol,
+            area_responsable,
+            modalidad,
+            es_barrera_accesibilidad,
+            alt_text_imagen
         } = req.body || {};
 
-        zona_id = zona_id || zona;
+        tipo_emergencia = tipo_emergencia || categoria;
+        zona_id = zona_id || zona || edificio_zona;
         severidad = severidad || prioridad || "MEDIA";
         descripcion = descripcion || detalles || "";
 
+        // Campos opcionales enriquecidos (compatibles con el schema SQL existente)
+        const rolNorm = sanitizeString(typeof rol === 'string' ? rol : '', 30).toLowerCase();
+        const rolValidado = ROLES_VALIDOS.includes(rolNorm) ? rolNorm : null;
+
+        const modalidadNorm = sanitizeString(typeof modalidad === 'string' ? modalidad : '', 30).toLowerCase();
+        const modalidadValidada = MODALIDADES_VALIDAS.includes(modalidadNorm) ? modalidadNorm : null;
+
+        const areaResponsableLimpia = sanitizeString(typeof area_responsable === 'string' ? area_responsable : '', 80) || null;
+        const altTextImagenLimpio = sanitizeString(typeof alt_text_imagen === 'string' ? alt_text_imagen : '', 300) || null;
+
+        let esBarreraFlag = null;
+        if (es_barrera_accesibilidad === true || es_barrera_accesibilidad === 'true' || es_barrera_accesibilidad === 1) {
+            esBarreraFlag = true;
+        } else if (es_barrera_accesibilidad === false || es_barrera_accesibilidad === 'false' || es_barrera_accesibilidad === 0) {
+            esBarreraFlag = false;
+        }
+
         // Sanitización y valores por defecto para campos de identidad opcionales
         nombre_reportante = sanitizeString(nombre_reportante, 100);
-        if (!nombre_reportante) {
+        if (!nombre_reportante || modalidadValidada === 'anonimo') {
             nombre_reportante = "Anónimo";
         }
 
         telefono = sanitizeString(telefono, 30);
-        if (!telefono) {
+        if (!telefono || modalidadValidada === 'anonimo') {
             telefono = "Anónimo";
         }
 
@@ -806,7 +954,7 @@ app.post('/api/v1/incidentes', reportLimiter, async (req, res) => {
         tipo_emergencia = sanitizeString(tipo_emergencia, 50);
         severidad = sanitizeString(severidad, 20).toUpperCase();
         zona_id = sanitizeString(zona_id, 100);
-        descripcion = sanitizeString(descripcion, 500);
+        descripcion = sanitizeString(descripcion, 800);
 
         // Validación estricta de campos obligatorios
         if (!tipo_emergencia || !zona_id) {
@@ -829,6 +977,17 @@ app.post('/api/v1/incidentes', reportLimiter, async (req, res) => {
 
         // Búsqueda asíncrona parametrizada en expedientes_soap con objeto por defecto
         const expedienteSoap = await buscarExpedienteSoap(telefono, nombre_reportante);
+
+        // Adjuntar metadatos enriquecidos en expediente_json sin alterar el schema SQL
+        const metadatosReporte = {};
+        if (rolValidado) metadatosReporte.rol = rolValidado;
+        if (areaResponsableLimpia) metadatosReporte.area_responsable = areaResponsableLimpia;
+        if (modalidadValidada) metadatosReporte.modalidad = modalidadValidada;
+        if (esBarreraFlag !== null) metadatosReporte.es_barrera_accesibilidad = esBarreraFlag;
+        if (altTextImagenLimpio) metadatosReporte.alt_text_imagen = altTextImagenLimpio;
+        if (Object.keys(metadatosReporte).length > 0) {
+            expedienteSoap.metadatos_reporte = metadatosReporte;
+        }
 
         const id = `INC-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
         const timestamp = new Date().toISOString();
@@ -881,7 +1040,12 @@ app.post('/api/v1/incidentes', reportLimiter, async (req, res) => {
             estado: nuevoIncidenteDB.estado,
             timestamp: nuevoIncidenteDB.timestamp,
             expediente_soap: nuevoIncidenteDB.expediente_json,
-            analisis_ia: nuevoIncidenteDB.analisis_ia || null
+            analisis_ia: nuevoIncidenteDB.analisis_ia || null,
+            ...(rolValidado ? { rol: rolValidado } : {}),
+            ...(areaResponsableLimpia ? { area_responsable: areaResponsableLimpia } : {}),
+            ...(modalidadValidada ? { modalidad: modalidadValidada } : {}),
+            ...(esBarreraFlag !== null ? { es_barrera_accesibilidad: esBarreraFlag } : {}),
+            ...(altTextImagenLimpio ? { alt_text_imagen: altTextImagenLimpio } : {})
         };
 
         const idioma = sanitizeString(req.body?.idioma || '', 10).toLowerCase() || undefined;
@@ -896,6 +1060,7 @@ app.post('/api/v1/incidentes', reportLimiter, async (req, res) => {
             severidad: nuevoIncidente.severidad,
             zona_id: nuevoIncidente.zona_id,
             descripcion: nuevoIncidente.descripcion,
+            es_barrera_accesibilidad: esBarreraFlag === true,
             idioma,
             nivel_lectura
         });
@@ -953,7 +1118,12 @@ app.post('/api/v1/incidentes', reportLimiter, async (req, res) => {
                 tipo_emergencia: nuevoIncidente.tipo_emergencia,
                 severidad: nuevoIncidente.severidad,
                 estado: nuevoIncidente.estado,
-                timestamp: nuevoIncidente.timestamp
+                timestamp: nuevoIncidente.timestamp,
+                ...(rolValidado ? { rol: rolValidado } : {}),
+                ...(areaResponsableLimpia ? { area_responsable: areaResponsableLimpia } : {}),
+                ...(modalidadValidada ? { modalidad: modalidadValidada } : {}),
+                ...(esBarreraFlag !== null ? { es_barrera_accesibilidad: esBarreraFlag } : {}),
+                ...(altTextImagenLimpio ? { alt_text_imagen: altTextImagenLimpio } : {})
             },
             instrucciones_preliminares: preliminar.instrucciones_usuario
         });
@@ -990,6 +1160,114 @@ app.post('/api/v1/asistente', reportLimiter, async (req, res) => {
     }
 });
 
+function normalizarFoneticaMaya(texto = '') {
+    return String(texto)
+        .replace(/X/g, 'Sh')
+        .replace(/x/g, 'sh')
+        .replace(/([aeiouáéíóúAEIOUÁÉÍÓÚ])['’ʼ]([aeiouáéíóúAEIOUÁÉÍÓÚ])/g, '$1 $2')
+        .replace(/['’ʼ]/g, '')
+        .trim();
+}
+
+// Ruta REST Pública: Transcripción de audio (STT) con Gemini multimodal en es, en, yua
+app.post('/api/v1/transcribir', voiceLimiter, express.json({ limit: '5mb' }), async (req, res) => {
+    try {
+        const rawAudio = req.body && typeof req.body.audioBase64 === 'string'
+            ? req.body.audioBase64.replace(/^data:[^;]+;base64,/i, '').trim()
+            : '';
+
+        if (!rawAudio) {
+            return res.status(400).json({ error: "Debe proporcionar un audioBase64 válido." });
+        }
+
+        if (rawAudio.length > 5 * 1024 * 1024) {
+            return res.status(413).json({ error: "El audio excede el límite máximo permitido (5MB)." });
+        }
+
+        const rawMime = req.body && typeof req.body.mimeType === 'string'
+            ? req.body.mimeType.trim().toLowerCase()
+            : 'audio/webm';
+        if (!rawMime.startsWith('audio/')) {
+            return res.status(400).json({ error: "mimeType inválido. Debe ser de tipo audio/*." });
+        }
+
+        const rawIdioma = req.body?.idioma;
+        const idioma = rawIdioma === undefined || rawIdioma === null || rawIdioma === ''
+            ? 'es'
+            : sanitizeString(String(rawIdioma), 10).toLowerCase();
+        if (!['es', 'en', 'yua'].includes(idioma)) {
+            return res.status(400).json({ error: "Idioma no soportado. Use 'es', 'en' o 'yua'." });
+        }
+
+        const resultado = await transcribirAudioConGemini({
+            audioBase64: rawAudio,
+            mimeType: rawMime,
+            idioma
+        });
+        return res.status(200).json({ texto: resultado.texto });
+    } catch (err) {
+        console.error('[Voice STT] Error en POST /api/v1/transcribir:', err);
+        const status = err.statusCode || 500;
+        return res.status(status).json({ error: err.message || "Error interno al transcribir el audio." });
+    }
+});
+
+// Ruta REST Pública: Síntesis de voz (TTS) en MP3 para es, en, yua (con normalización fonética maya)
+app.post('/api/v1/tts', voiceLimiter, async (req, res) => {
+    try {
+        const rawTexto = req.body && typeof req.body.texto === 'string'
+            ? req.body.texto.replace(/[<>]/g, '').trim().slice(0, 2000)
+            : '';
+
+        if (!rawTexto) {
+            return res.status(400).json({ error: "Debe proporcionar un texto válido para sintetizar." });
+        }
+
+        const rawIdioma = req.body?.idioma;
+        const idioma = rawIdioma === undefined || rawIdioma === null || rawIdioma === ''
+            ? 'es'
+            : sanitizeString(String(rawIdioma), 10).toLowerCase();
+        if (!['es', 'en', 'yua'].includes(idioma)) {
+            return res.status(400).json({ error: "Idioma no soportado. Use 'es', 'en' o 'yua'." });
+        }
+
+        const textoFinal = idioma === 'yua' ? normalizarFoneticaMaya(rawTexto) : rawTexto;
+        if (!textoFinal) {
+            return res.status(400).json({ error: "El texto normalizado está vacío." });
+        }
+
+        const ttsLang = idioma === 'en' ? 'en' : 'es';
+        const slow = idioma === 'yua';
+
+        let audioBase64;
+        if (textoFinal.length > 200) {
+            const segmentos = await googleTTS.getAllAudioBase64(textoFinal, {
+                lang: ttsLang,
+                slow,
+                host: 'https://translate.google.com',
+                timeout: 10000
+            });
+            const buffers = segmentos.map((seg) => Buffer.from(seg.base64, 'base64'));
+            audioBase64 = Buffer.concat(buffers).toString('base64');
+        } else {
+            audioBase64 = await googleTTS.getAudioBase64(textoFinal, {
+                lang: ttsLang,
+                slow,
+                host: 'https://translate.google.com',
+                timeout: 10000
+            });
+        }
+
+        return res.status(200).json({
+            audioBase64,
+            mimeType: 'audio/mpeg'
+        });
+    } catch (err) {
+        console.error('[Voice TTS] Error en POST /api/v1/tts:', err);
+        return res.status(502).json({ error: "No se pudo generar el audio TTS en este momento." });
+    }
+});
+
 // Ruta REST: Obtener incidentes activos para el mapa desde la base de datos (Protegida con JWT)
 app.get('/api/v1/incidentes/activos', verificarToken, async (req, res) => {
     try {
@@ -1004,23 +1282,33 @@ app.get('/api/v1/incidentes/activos', verificarToken, async (req, res) => {
         const { rows } = await pool.query(queryText, [50]);
 
         // Mapear al formato anidado esperado por el frontend
-        const incidentesFormateados = rows.map(row => ({
-            id: row.id,
-            telefono: row.telefono,
-            tipo_emergencia: row.tipo_emergencia,
-            severidad: row.severidad,
-            zona_id: row.zona_id,
-            coordenadas: {
-                lat: parseFloat(row.lat),
-                lng: parseFloat(row.lng)
-            },
-            descripcion: row.descripcion,
-            estado: row.estado,
-            timestamp: row.timestamp,
-            expediente_soap: row.expediente_json,
-            analisis_ia: row.analisis_ia || null,
-            nombre_reportante: row.expediente_json?.titular || 'Anónimo'
-        }));
+        const incidentesFormateados = rows.map(row => {
+            const meta = (row.expediente_json && typeof row.expediente_json.metadatos_reporte === 'object')
+                ? row.expediente_json.metadatos_reporte
+                : null;
+            return {
+                id: row.id,
+                telefono: row.telefono,
+                tipo_emergencia: row.tipo_emergencia,
+                severidad: row.severidad,
+                zona_id: row.zona_id,
+                coordenadas: {
+                    lat: parseFloat(row.lat),
+                    lng: parseFloat(row.lng)
+                },
+                descripcion: row.descripcion,
+                estado: row.estado,
+                timestamp: row.timestamp,
+                expediente_soap: row.expediente_json,
+                analisis_ia: row.analisis_ia || null,
+                nombre_reportante: row.expediente_json?.titular || 'Anónimo',
+                ...(meta?.rol ? { rol: meta.rol } : {}),
+                ...(meta?.area_responsable ? { area_responsable: meta.area_responsable } : {}),
+                ...(meta?.modalidad ? { modalidad: meta.modalidad } : {}),
+                ...(typeof meta?.es_barrera_accesibilidad === 'boolean' ? { es_barrera_accesibilidad: meta.es_barrera_accesibilidad } : {}),
+                ...(meta?.alt_text_imagen ? { alt_text_imagen: meta.alt_text_imagen } : {})
+            };
+        });
 
         res.json(incidentesFormateados);
     } catch (err) {

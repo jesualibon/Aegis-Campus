@@ -30,9 +30,9 @@ class AppStrings {
       'language_tooltip': 'Cambiar idioma',
       'high_contrast_tooltip': 'Alto contraste',
       'header_alerts': 'Alertas',
-      'tab_report': 'Reportar Emergencia',
-      'tab_guide': 'Guía IA (Trámites y Salud)',
-      'report_title': 'Reportar una emergencia',
+      'tab_report': 'Reportar Incidente',
+      'tab_guide': 'Orientación Rápida',
+      'report_title': 'Reportar Incidente',
       'report_subtitle':
           'Envía una alerta directa al centro de monitoreo del campus.',
       'field_zone': 'Ubicación en el campus',
@@ -59,12 +59,51 @@ class AppStrings {
       'type_Seguridad': 'Seguridad / Vigilancia',
       'type_Incendio': 'Protección Civil / Incendio',
       'type_Accesibilidad': 'Barrera de Accesibilidad / Inclusión',
+      'type_accesibilidad': 'Accesibilidad / Inclusión',
+      'type_infraestructura_aula': 'Infraestructura / Aula',
+      'type_emergencia_medica': 'Emergencia Médica',
+      'type_seguridad': 'Seguridad Campus',
+      'type_acoso_convivencia': 'Acoso / Convivencia',
+      'type_otro': 'Otro incidente',
+      'role_label': 'Tu rol en el campus',
+      'role_estudiante': 'Estudiante',
+      'role_docente': 'Docente',
+      'role_administrativo': 'Administrativo',
+      'ai_assist_title': 'Describir con voz, texto o foto para autocompletar',
+      'ai_assist_subtitle':
+          'Cuenta brevemente qué ocurrió; llenaremos los campos por ti y podrás editarlos antes de enviar.',
+      'ai_assist_hint':
+          'Ej. La rampa del Edificio B está bloqueada por mobiliario...',
+      'ai_assist_btn': 'Autocompletar con IA',
+      'ai_assist_loading': 'Analizando tu reporte...',
+      'ai_assist_photo_add': 'Adjuntar foto (opcional)',
+      'ai_assist_photo_change': 'Cambiar foto',
+      'ai_assist_photo_remove': 'Quitar foto',
+      'ai_assist_photo_attached': 'Foto adjunta lista para análisis',
+      'ai_assist_alt_text_label': 'Descripción accesible de la foto',
+      'ai_assist_area_label': 'Área sugerida',
+      'ai_assist_urgency_label': 'Nivel de urgencia',
+      'ai_assist_instructions_label': 'Acciones inmediatas recomendadas',
+      'ai_assist_missing_label': 'Datos útiles por confirmar',
+      'ai_assist_barrier_badge': 'Barrera de accesibilidad detectada',
+      'ai_assist_pii_notice':
+          'Por tu seguridad, protegimos automáticamente datos personales detectados en el texto.',
+      'ai_assist_anon_forced_notice':
+          'Activamos el modo anónimo automáticamente para proteger tu identidad y seguridad.',
+      'ai_assist_empty_input':
+          'Escribe, dicta por voz o adjunta una foto antes de autocompletar.',
+      'ai_assist_error':
+          'No pudimos autocompletar ahora. Puedes llenar el formulario manualmente.',
+      'mode_label': 'Modalidad del reporte',
+      'mode_anonimo': 'Reporte Anónimo',
+      'mode_con_seguimiento': 'Con seguimiento',
+      'zone_por_confirmar': 'Por confirmar',
       'btn_send_report': 'Enviar reporte',
       'alerts_modal_title': 'Avisos por correo',
       'alerts_btn_subscribe': 'Suscribirme',
-      'guide_title': 'Guía IA: Puentes de Oportunidad',
+      'guide_title': 'Protocolos y Servicios del Campus',
       'guide_subtitle':
-          'Orientación empática y sencilla sobre salud, becas, accesibilidad y derechos universitarios.',
+          'Consulta protocolos de salud, accesibilidad y trámites de UVM Campus Mérida en lenguaje claro.',
       'guide_level_label': 'Nivel de lectura',
       'guide_level_easy': 'Lectura fácil',
       'guide_level_steps': 'Paso a paso',
@@ -72,18 +111,20 @@ class AppStrings {
       'guide_faq_label': 'Consultas frecuentes',
       'guide_question_label': '¿En qué te podemos orientar hoy?',
       'guide_question_hint':
-          'Escribe o dicta tu duda sobre becas, seguro médico, accesibilidad o derechos...',
+          'Escribe o dicta tu duda sobre protocolos de salud, accesibilidad o trámites...',
       'guide_btn_voice': 'Preguntar por voz',
-      'guide_btn_submit': 'Obtener guía clara',
-      'guide_btn_loading': 'Consultando guía...',
+      'guide_btn_submit': 'Consultar protocolo',
+      'guide_btn_loading': 'Consultando protocolo...',
       'guide_btn_repeat': 'Repetir lectura',
       'guide_btn_stop_voice': 'Detener voz',
-      'guide_card_explanation': 'Explicación clara',
+      'guide_explanation_title': 'Qué hacer ahora',
+      'guide_card_explanation': 'Qué hacer ahora',
       'guide_card_steps': 'Pasos sugeridos',
       'guide_card_office': 'Área de canalización institucional',
+      'guide_empty_question': 'Escribe o dicta tu consulta primero.',
       'confirm_title': 'Reporte registrado',
-      'confirm_polling': 'Consultando instrucciones personalizadas de Gemini...',
-      'confirm_instructions_ia': 'Instrucciones de seguridad (Gemini IA)',
+      'confirm_polling': 'Consultando instrucciones de apoyo...',
+      'confirm_instructions_ia': 'Instrucciones de seguridad (Asistencia activa)',
       'confirm_instructions': 'Instrucciones de seguridad',
       'confirm_repeat': 'Repetir instrucciones',
       'confirm_play_tts': 'Reproducir voz alta',
@@ -91,8 +132,8 @@ class AppStrings {
       'confirm_understood': 'Entendido',
       'close_tooltip': 'Cerrar',
       'lang_select_hint': 'Toca dos veces para continuar en {lang}',
-      'guide_source_local': 'Guía local',
-      'guide_source_ai': 'Gemini IA',
+      'guide_source_local': 'Respaldo local',
+      'guide_source_ai': 'Asistencia activa',
       'alerts_close_tooltip': 'Cerrar ventana',
       'alerts_email_label': 'Correo electrónico',
       'alerts_email_hint': 'ejemplo@uvmnet.edu',
@@ -107,9 +148,9 @@ class AppStrings {
       'confirm_polling_rate_limit':
           'Servicio ocupado; se muestran instrucciones preliminares.',
       'confirm_polling_server_error':
-          'No se pudo consultar la guía IA; se muestran instrucciones preliminares.',
+          'No se pudo consultar la orientación activa; se muestran instrucciones preliminares.',
       'confirm_polling_fallback':
-          'La guía IA tardó más de lo esperado; se muestran instrucciones preliminares.',
+          'La orientación tardó más de lo esperado; se muestran instrucciones preliminares.',
       'web_apk_title': 'App Android disponible',
       'web_apk_subtitle':
           'Descarga el instalador APK para acceso rápido y dictado nativo.',
@@ -117,6 +158,13 @@ class AppStrings {
       'web_apk_qr_btn': 'Ver QR',
       'web_apk_qr_title': 'Escanea para descargar APK',
       'web_apk_qr_hint': 'Apunta la cámara de tu teléfono Android al código QR.',
+      'voice_mic_permission_error':
+          'Permiso de micrófono denegado. Habilítalo para dictar por voz.',
+      'voice_stt_error':
+          'No se pudo reconocer el dictado de voz. Intenta de nuevo.',
+      'voice_recording_error': 'No se pudo grabar o transcribir el audio.',
+      'voice_tts_error': 'No se pudo reproducir la lectura en voz alta.',
+      'voice_transcribing': 'Transcribiendo audio...',
     },
     'en': {
       'lang_screen_title': 'Choose your language',
@@ -126,9 +174,9 @@ class AppStrings {
       'language_tooltip': 'Change language',
       'high_contrast_tooltip': 'High contrast',
       'header_alerts': 'Alerts',
-      'tab_report': 'Report Emergency',
-      'tab_guide': 'AI Guide (Health & Support)',
-      'report_title': 'Report an emergency',
+      'tab_report': 'Report Incident',
+      'tab_guide': 'Quick Guidance',
+      'report_title': 'Report Incident',
       'report_subtitle':
           'Send a direct alert to the campus monitoring center.',
       'field_zone': 'Campus location',
@@ -155,12 +203,51 @@ class AppStrings {
       'type_Seguridad': 'Security / Patrol',
       'type_Incendio': 'Civil Protection / Fire',
       'type_Accesibilidad': 'Accessibility / Inclusion Barrier',
+      'type_accesibilidad': 'Accessibility / Inclusion',
+      'type_infraestructura_aula': 'Infrastructure / Classroom',
+      'type_emergencia_medica': 'Medical Emergency',
+      'type_seguridad': 'Campus Security',
+      'type_acoso_convivencia': 'Harassment / Well-being',
+      'type_otro': 'Other incident',
+      'role_label': 'Your campus role',
+      'role_estudiante': 'Student',
+      'role_docente': 'Faculty',
+      'role_administrativo': 'Staff',
+      'ai_assist_title': 'Describe by voice, text, or photo to autofill',
+      'ai_assist_subtitle':
+          'Briefly explain what happened; we will fill in the fields for you to review and edit before sending.',
+      'ai_assist_hint':
+          'e.g. The ramp at Building B is blocked by furniture...',
+      'ai_assist_btn': 'Autofill with AI',
+      'ai_assist_loading': 'Analyzing your report...',
+      'ai_assist_photo_add': 'Attach photo (optional)',
+      'ai_assist_photo_change': 'Change photo',
+      'ai_assist_photo_remove': 'Remove photo',
+      'ai_assist_photo_attached': 'Photo attached and ready',
+      'ai_assist_alt_text_label': 'Accessible photo description',
+      'ai_assist_area_label': 'Suggested office',
+      'ai_assist_urgency_label': 'Urgency level',
+      'ai_assist_instructions_label': 'Recommended immediate actions',
+      'ai_assist_missing_label': 'Helpful details to confirm',
+      'ai_assist_barrier_badge': 'Accessibility barrier detected',
+      'ai_assist_pii_notice':
+          'For your safety, personal details detected in your text were automatically protected.',
+      'ai_assist_anon_forced_notice':
+          'Anonymous mode was automatically enabled to protect your identity and safety.',
+      'ai_assist_empty_input':
+          'Type, dictate by voice, or attach a photo before autofilling.',
+      'ai_assist_error':
+          'We could not autofill right now. You can still fill out the form manually.',
+      'mode_label': 'Report mode',
+      'mode_anonimo': 'Anonymous Report',
+      'mode_con_seguimiento': 'With follow-up',
+      'zone_por_confirmar': 'To be confirmed',
       'btn_send_report': 'Send report',
       'alerts_modal_title': 'Email alerts',
       'alerts_btn_subscribe': 'Subscribe',
-      'guide_title': 'AI Guide: Bridges of Opportunity',
+      'guide_title': 'Campus Protocols & Services',
       'guide_subtitle':
-          'Clear, empathetic guidance on health, scholarships, accessibility, and student rights.',
+          'Check health, accessibility, and campus service protocols for UVM Campus Mérida in plain language.',
       'guide_level_label': 'Reading level',
       'guide_level_easy': 'Easy reading',
       'guide_level_steps': 'Step by step',
@@ -168,18 +255,20 @@ class AppStrings {
       'guide_faq_label': 'Common questions',
       'guide_question_label': 'How can we help you today?',
       'guide_question_hint':
-          'Type or dictate your question about scholarships, health insurance, accessibility, or rights...',
+          'Type or dictate your question about health protocols, accessibility, or campus services...',
       'guide_btn_voice': 'Ask by voice',
-      'guide_btn_submit': 'Get clear guide',
-      'guide_btn_loading': 'Getting guide...',
+      'guide_btn_submit': 'Check protocol',
+      'guide_btn_loading': 'Checking protocol...',
       'guide_btn_repeat': 'Repeat audio',
       'guide_btn_stop_voice': 'Stop voice',
-      'guide_card_explanation': 'Clear explanation',
+      'guide_explanation_title': 'What to do now',
+      'guide_card_explanation': 'What to do now',
       'guide_card_steps': 'Suggested steps',
       'guide_card_office': 'Institutional support office',
+      'guide_empty_question': 'Please type or dictate your question first.',
       'confirm_title': 'Report submitted',
-      'confirm_polling': 'Fetching personalized Gemini instructions...',
-      'confirm_instructions_ia': 'Safety instructions (Gemini AI)',
+      'confirm_polling': 'Fetching personalized safety instructions...',
+      'confirm_instructions_ia': 'Safety instructions (Active assistance)',
       'confirm_instructions': 'Safety instructions',
       'confirm_repeat': 'Repeat instructions',
       'confirm_play_tts': 'Play aloud',
@@ -187,8 +276,8 @@ class AppStrings {
       'confirm_understood': 'Understood',
       'close_tooltip': 'Close',
       'lang_select_hint': 'Double tap to continue in {lang}',
-      'guide_source_local': 'Local guide',
-      'guide_source_ai': 'Gemini AI',
+      'guide_source_local': 'Local fallback',
+      'guide_source_ai': 'Active assistance',
       'alerts_close_tooltip': 'Close window',
       'alerts_email_label': 'Email address',
       'alerts_email_hint': 'example@uvmnet.edu',
@@ -203,9 +292,9 @@ class AppStrings {
       'confirm_polling_rate_limit':
           'Service busy; showing preliminary instructions.',
       'confirm_polling_server_error':
-          'AI guide unavailable; showing preliminary instructions.',
+          'Active guidance unavailable; showing preliminary instructions.',
       'confirm_polling_fallback':
-          'AI guide took longer than expected; showing preliminary instructions.',
+          'Guidance took longer than expected; showing preliminary instructions.',
       'web_apk_title': 'Android App available',
       'web_apk_subtitle':
           'Download the APK installer for quick access and native voice.',
@@ -213,6 +302,13 @@ class AppStrings {
       'web_apk_qr_btn': 'View QR',
       'web_apk_qr_title': 'Scan to download APK',
       'web_apk_qr_hint': 'Point your Android phone camera at the QR code.',
+      'voice_mic_permission_error':
+          'Microphone permission denied. Please enable it for voice dictation.',
+      'voice_stt_error':
+          'Could not recognize voice dictation. Please try again.',
+      'voice_recording_error': 'Could not record or transcribe audio.',
+      'voice_tts_error': 'Could not play audio aloud.',
+      'voice_transcribing': 'Transcribing audio...',
     },
     'yua': {
       'lang_screen_title': "Yéey a t'aan",
@@ -222,9 +318,9 @@ class AppStrings {
       'language_tooltip': "K'ex t'aan",
       'high_contrast_tooltip': 'Sáasilil nojoch',
       'header_alerts': 'Péech',
-      'tab_report': "Túuxt Sajbe'entsil",
-      'tab_guide': 'Áantaj IA (Toj óolal)',
-      'report_title': "Túuxt u t'aanil sajbe'entsil",
+      'tab_report': 'Túuxt Talamil',
+      'tab_guide': 'Séeb Áantaj',
+      'report_title': 'Túuxt Talamil',
       'report_subtitle':
           "Túuxt jump'éel t'aan tu séeba'anil ti' u kúuchil kanan najil xook.",
       'field_zone': "Tu'ux yaan ichil najil xook",
@@ -251,12 +347,51 @@ class AppStrings {
       'type_Seguridad': 'Kanan / Seguridad',
       'type_Incendio': "K'áak' / Protección Civil",
       'type_Accesibilidad': 'Talamil bej / Accesibilidad',
+      'type_accesibilidad': 'Páajtalil yéetel Ookol',
+      'type_infraestructura_aula': "Najil xook / Nu'ukul",
+      'type_emergencia_medica': "K'oja'anil séeb",
+      'type_seguridad': 'Kanáanil najil xook',
+      'type_acoso_convivencia': 'Loob / Kuxtal múul',
+      'type_otro': "Uláak' talamil",
+      'role_label': 'A meyaj ichil najil xook',
+      'role_estudiante': 'J-xook',
+      'role_docente': "J-ka'ansaj",
+      'role_administrativo': 'J-meyaj',
+      'ai_assist_title': "Tsol yéetel t'aan, ts'íib wa oochel utia'al u chu'upul",
+      'ai_assist_subtitle':
+          "Tsol tu séeba'anil ba'ax úuch; yaan k chupik le k'áatchi'obo' utia'al a wilik táanil.",
+      'ai_assist_hint':
+          "Je'ex: K'ala'an u rampail Najil B yéetel nu'ukulo'ob...",
+      'ai_assist_btn': 'Chup yéetel áantaj IA',
+      'ai_assist_loading': "Táan u xak'alta'al a t'aan...",
+      'ai_assist_photo_add': "Ts'áa oochel (wa a k'áat)",
+      'ai_assist_photo_change': "K'ex oochel",
+      'ai_assist_photo_remove': "Lu'us oochel",
+      'ai_assist_photo_attached': "Ts'o'ok u ts'a'abal oochel",
+      'ai_assist_alt_text_label': "U tsolil le oochelo'",
+      'ai_assist_area_label': 'Kúuchil kun áantik',
+      'ai_assist_urgency_label': "U séeba'anil",
+      'ai_assist_instructions_label': "Ba'ax unaj a beetik beora",
+      'ai_assist_missing_label': "Ba'ax uláak' ma'alob ka a ts'áa",
+      'ai_assist_barrier_badge': "Ila'ab jump'éel talamil bej",
+      'ai_assist_pii_notice':
+          "Utia'al a kanáanta'al, ts'o'ok u ta'aka'al a k'aaba' wa a nu'ukulil t'aan.",
+      'ai_assist_anon_forced_notice':
+          "Ts'o'ok u t'a'abal u modoil ma' u chíikpajal a k'aaba' utia'al a kanáanta'al.",
+      'ai_assist_empty_input':
+          "Ts'íibt, t'aan wa ts'áa jump'éel oochel táanil.",
+      'ai_assist_error':
+          "Ma' páajchaj u chu'upul beora. Je'el u páajtal a ts'íibtik ta juunale'.",
+      'mode_label': "Bix a k'áat u túuxta'al",
+      'mode_anonimo': "Ma' u chíikpajal k'aaba'",
+      'mode_con_seguimiento': "Yéetel u ts'a'abal u tsolil",
+      'zone_por_confirmar': "K'a'abéet u je'ets'el",
       'btn_send_report': "Túuxt t'aan",
       'alerts_modal_title': "Péech ti' correo",
       'alerts_btn_subscribe': 'Ts\'íibtaba',
-      'guide_title': 'Áantaj IA: Bejo\'ob Áantaj',
+      'guide_title': 'U Tsolil yéetel Áantaj Najil Xook',
       'guide_subtitle':
-          'Áantaj sáasil yéetel tsiikil yo\'olal toj óolal, becas, accesibilidad yéetel páajtalilo\'ob.',
+          "K'áat tsolil yo'olal toj óolal, accesibilidad yéetel meyajo'ob ti' UVM Campus Mérida ich t'aan sáasil.",
       'guide_level_label': 'Bix a xookik',
       'guide_level_easy': 'Séeb u na\'atal',
       'guide_level_steps': 'Junp\'éelil',
@@ -264,18 +399,20 @@ class AppStrings {
       'guide_faq_label': 'K\'áatchi\'ob suuka\'an',
       'guide_question_label': 'Ba\'ax k\'áatchi\'il yaan tech bejla\'e\'?',
       'guide_question_hint':
-          'Ts\'íibt wa t\'aan yo\'olal becas, seguro médico, accesibilidad wa páajtalilo\'ob...',
+          'Ts\'íibt wa t\'aan yo\'olal toj óolal, accesibilidad wa meyajo\'ob ichil najil xook...',
       'guide_btn_voice': "K'áat yéetel a t'aan",
-      'guide_btn_submit': 'K\'am áantaj sáasil',
-      'guide_btn_loading': 'Táan u kaxtik...',
+      'guide_btn_submit': "K'áat u tsolil",
+      'guide_btn_loading': 'Táan u kaxtik u tsolil...',
       'guide_btn_repeat': 'Ka\'a xook',
       'guide_btn_stop_voice': 'Je\'els t\'aan',
-      'guide_card_explanation': 'Tsolik tu beel',
+      'guide_explanation_title': "Ba'ax unaj a beetik beora",
+      'guide_card_explanation': "Ba'ax unaj a beetik beora",
       'guide_card_steps': "Ba'ax unaj a beetik",
       'guide_card_office': 'Tuux unaj a bin',
+      'guide_empty_question': "Ts'íibt wa t'aan a k'áatchi' táanil.",
       'confirm_title': "Ts'o'ok u túuxta'al",
       'confirm_polling': 'Táan u kaxtik u tsolil áantaj...',
-      'confirm_instructions_ia': 'U tsolil kanáanil (Gemini IA)',
+      'confirm_instructions_ia': 'U tsolil kanáanil (Áantaj táan u meyaj)',
       'confirm_instructions': 'U tsolil kanáanil',
       'confirm_repeat': "Ka'a a'al",
       'confirm_play_tts': "U'uy yéetel t'aan",
@@ -284,7 +421,7 @@ class AppStrings {
       'close_tooltip': "K'al",
       'lang_select_hint': "Péets' ka'atéen utia'al a máan ich {lang}",
       'guide_source_local': 'Áantaj local',
-      'guide_source_ai': 'Gemini IA',
+      'guide_source_ai': 'Áantaj táan u meyaj',
       'alerts_close_tooltip': "K'al",
       'alerts_email_label': 'Correo electrónico',
       'alerts_email_hint': 'ejemplo@uvmnet.edu',
@@ -299,9 +436,9 @@ class AppStrings {
       'confirm_polling_rate_limit':
           "Servicio ya'ab u meyaj; táan u ye'esik áantaj.",
       'confirm_polling_server_error':
-          "Ma' páajchaj u kaxta'al áantaj IA; táan u ye'esik áantaj.",
+          "Ma' páajchaj u kaxta'al le áantajo'; táan u ye'esik yáax tsolil.",
       'confirm_polling_fallback':
-          "Áantaj IA xáanchaj; táan u ye'esik u tsolil áantaj.",
+          "Le áantajo' xáanchaj; táan u ye'esik yáax tsolil.",
       'web_apk_title': "Yaan App utia'al Android",
       'web_apk_subtitle':
           "Éems le instalador APK utia'al u séeb meyaj yéetel t'aan.",
@@ -309,6 +446,13 @@ class AppStrings {
       'web_apk_qr_btn': 'Il QR',
       'web_apk_qr_title': "Escaneart utia'al a éemsik APK",
       'web_apk_qr_hint': "Ts'áa u cámara a celular Android ti' le código QR.",
+      'voice_mic_permission_error':
+          "Ma' ts'a'ab u páajtalil micrófono. Ts'áa permiso utia'al a t'aan.",
+      'voice_stt_error': "Ma' páajchaj u na'ata'al a t'aan. Ka'a beetik.",
+      'voice_recording_error':
+          "Ma' páajchaj u grabar wa u ts'íibta'al le t'aano'.",
+      'voice_tts_error': "Ma' páajchaj u yu'ubal le xooko'.",
+      'voice_transcribing': "Táan u ts'íibta'al a t'aan...",
     },
   };
 
@@ -327,6 +471,7 @@ class AppStrings {
       'Estacionamiento Norte (Círculo - Campo)': 'North Parking (Circle - Field)',
       'Estacionamiento Central (Triángulo - Edificios)': 'Central Parking (Triangle - Buildings)',
       'Estacionamiento Sur-Oeste (Cuadrado - Diseño)': 'South-West Parking (Square - Design)',
+      'Por confirmar': 'To be confirmed',
     },
     'yua': {
       'Edificio E - Fisioterapia (PB)': 'Najil E - Fisioterapia (Kab)',
@@ -342,6 +487,7 @@ class AppStrings {
       'Estacionamiento Norte (Círculo - Campo)': 'Estacionamiento Xaman (Campo)',
       'Estacionamiento Central (Triángulo - Edificios)': 'Estacionamiento Chúumuk',
       'Estacionamiento Sur-Oeste (Cuadrado - Diseño)': 'Estacionamiento Nojol-Chik\'in (Diseño)',
+      'Por confirmar': "K'a'abéet u je'ets'el",
     },
   };
 
@@ -355,22 +501,27 @@ class AppStrings {
   }
 
   /// Mapea el metadato técnico `fuente` del backend a una etiqueta amigable
-  /// localizada, ocultando identificadores crudos desconocidos.
+  /// localizada, ocultando siempre nombres de modelos y cadenas internas.
   static String guideSourceLabel(String langCode, String rawSource) {
     final normalized = rawSource.trim().toLowerCase();
     if (normalized.isEmpty) return '';
-    if (normalized.contains('gemini')) {
-      return t(langCode, 'guide_source_ai');
-    }
     if (normalized.contains('heuristica') ||
         normalized.contains('local') ||
+        normalized.contains('respaldo') ||
+        normalized.contains('fallback') ||
+        normalized.contains('regla') ||
         normalized.contains('base_sin_incidentes')) {
       return t(langCode, 'guide_source_local');
     }
-    if (normalized.contains('_')) {
-      return '';
+    if (normalized == 'ia' ||
+        normalized == 'ai' ||
+        normalized.contains('gemini') ||
+        normalized.contains('vertex') ||
+        normalized.contains('llm') ||
+        RegExp(r'(^|[^a-z])(ia|ai)([^a-z]|$)').hasMatch(normalized)) {
+      return t(langCode, 'guide_source_ai');
     }
-    return rawSource.trim();
+    return t(langCode, 'guide_source_local');
   }
 
   static List<String> quickExamples(String langCode) {
@@ -394,11 +545,19 @@ class AppStrings {
       'Pasos ante un desmayo en el aula',
     ];
   }
+
+  /// Adapta grafías del maya yucateco ('x' -> 'sh', saltillos "'") para que
+  /// un motor TTS en español mexicano (es-MX) lo pronuncie con fluidez sin deletrear.
+  static String normalizarFoneticaMaya(String texto) =>
+      _normalizarFoneticaMayaImpl(texto);
 }
 
 /// Adapta grafías del maya yucateco ('x' -> 'sh', saltillos "'") para que
 /// un motor TTS en español mexicano (es-MX) lo pronuncie con fluidez sin deletrear.
-String normalizarFoneticaMaya(String texto) {
+String normalizarFoneticaMaya(String texto) =>
+    _normalizarFoneticaMayaImpl(texto);
+
+String _normalizarFoneticaMayaImpl(String texto) {
   return texto
       .replaceAll('X', 'Sh')
       .replaceAll('x', 'sh')
