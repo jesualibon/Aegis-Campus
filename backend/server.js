@@ -343,11 +343,8 @@ app.get(['/', '/app'], (req, res) => {
     return res.sendFile(path.resolve(__dirname, '../frontend/reportar.html'));
 });
 
-// 2. Ruta de inicio de sesión táctica (Login)
+// 2. Ruta de inicio de sesión táctica (Login de operadores - siempre frontend/login.html)
 app.get('/login', (req, res) => {
-    if (hasFlutterWeb) {
-        return res.sendFile(path.join(flutterWebDir, 'index.html'));
-    }
     const token = req.cookies && req.cookies.token;
     if (token) {
         try {
@@ -362,9 +359,6 @@ app.get('/login', (req, res) => {
 
 // 3. Ruta Centro de Mando: Vista del monitor táctico en tiempo real (Protegida con verificarToken)
 app.get('/centro-mando', verificarToken, (req, res) => {
-    if (hasFlutterWeb) {
-        return res.sendFile(path.join(flutterWebDir, 'index.html'));
-    }
     return res.sendFile(path.resolve(__dirname, '../frontend/dashboard.html'));
 });
 
